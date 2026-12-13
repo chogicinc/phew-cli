@@ -171,8 +171,9 @@ save.coins += 10;
 Unwind.storage.set(save);           // replaces the whole save; any JSON-serializable value, ≤ 64KB serialized
 Unwind.storage.clear();             // delete the save
 
-await Unwind.leaderboard.submit(1234);   // → { best, rank, improved }; only the best score is kept
-const { entries, me } = await Unwind.leaderboard.top(10);
+await Unwind.leaderboard.submit(1234);   // → { best, rank, improved, week: { best, rank, improved } }; the best score is kept all-time and for this week
+const { entries, me } = await Unwind.leaderboard.top(10);                    // all-time
+const thisWeek = await Unwind.leaderboard.top(10, { period: 'week' });       // this week; resets every Sunday 00:00 UTC, includes resetsAt
 // entries: [{ rank, name, avatar, guest, score, me }], me: { rank, score } or null
 ```
 
@@ -186,6 +187,7 @@ Where it's stored:
 - Only this game can read and write its saves; other games can't see them. When the author deletes a game, every player's saves and leaderboard entries for it are deleted too
 - Your save format may change later: keep a version number in it (like `{ v: 2, ... }`) and migrate old versions when you read them
 - Leaderboards rank higher scores first by default; for timed games put `"leaderboard": { "ascending": true }` in `unwind.json`
+- In the app, a trophy button under the game opens the leaderboard (This Week / All Time). It appears once the game has received a score, or when `unwind.json` declares `leaderboard`
 - When you open the html locally to debug (no platform), saves are kept in memory and the leaderboard only has you
 
 ## Minimal template
@@ -241,7 +243,7 @@ Where it's stored:
 | POST | /api/games | `{manifest, files: {relativePath: base64}}` publish (needs a token) |
 | DELETE | /api/games/:slug | Delete one of your games (needs a token) |
 | GET / PUT / DELETE | /api/games/:slug/state | The current player's save for this game; PUT `{state}`, ≤64KB. The player is identified by a sign-in token or a guest id (`Bearer guest-<uuid>`). In games, use `Unwind.storage` |
-| GET | /api/games/:slug/leaderboard?limit=10 | Top n `{entries, me, total, ascending}` |
+| GET | /api/games/:slug/leaderboard?limit=10&period=all\|week | Top n `{entries, me, total, ascending, period, resetsAt?}`; `week` is this week's board |
 | POST | /api/games/:slug/leaderboard | `{score}` submit a score (sign-in token or guest id); only the best is kept. In games, use `Unwind.leaderboard` |
 | POST | /api/guest/merge | `{guestId}` after signing in, merge a guest's saves and scores into the account (needs a token) |
 | GET | /llms-en.txt | This document (`/llms.txt` is the Chinese version) |
