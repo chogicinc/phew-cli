@@ -66,6 +66,9 @@ phew login --session <sessionId>   # after you've approved it, collect the token
 | `phew profile` | Show your profile: name, bio, avatar, banner |
 | `phew profile set` | Change your profile: `--name`, `--bio` (empty clears it), `--avatar` and `--banner` (a preset name, a JPEG/PNG file up to 2MB, or `none`) |
 | `phew profile presets` | List the built-in avatars and banners |
+| `phew stats [slug]` | Plays per day, likes, comments and top games for your games. `--days 7|30` (days are in UTC) |
+| `phew comments [slug]` | Comments players left on your games, newest first. `--limit <n>` |
+| `phew notifications` | Your notifications (comments on your games), unread ones marked with ●. `--unread`, `--limit <n>`. Read-only: open the Phew app to mark them as read |
 | `phew logout [--all]` | Log out; `--all` revokes your tokens on every device |
 | `phew init [dir]` | Scaffold a game. Options: `--name`, `--category`, `--slug`, `--emoji`, `--force` |
 | `phew validate [dir]` | Validate a game folder locally |

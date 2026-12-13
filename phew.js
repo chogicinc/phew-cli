@@ -252,7 +252,7 @@ export function isPreset(value, kind) {
   return !!m && Object.hasOwn(kind === 'banner' ? BANNER_PRESETS : AVATAR_PRESETS, m[1]);
 }
 
-const CLI_VERSION = '0.3.0';
+const CLI_VERSION = '0.4.0';
 const DEFAULT_SERVER = "https://d2s7kx548t27n3.cloudfront.net";
 const env = (name) => process.env[`PHEW_${name}`] || process.env[`UNWIND_${name}`];
 const CONFIG_DIR = env('CONFIG_DIR') || path.join(os.homedir(), '.phew');
@@ -478,6 +478,59 @@ const commands = {
     out(describeProfile(developer), { developer, url: profileLink(developer) });
   },
 
+  async stats() {
+    const slug = args._[1];
+    const days = String(args.days) === '30' ? 30 : 7;
+    const [{ games }, a] = await Promise.all([
+      request('GET', '/api/me', null, { auth: true }),
+      request('GET', `/api/me/analytics?days=${days}`, null, { auth: true }),
+    ]);
+    if (!games.length) return out("You haven't published any games yet", { days, games: [] });
+    if (slug && !games.some((g) => g.slug === slug)) throw new CliError(`${slug} is not one of your games. Run phew whoami to list them`);
+    const rows = a.games.filter((r) => !slug || r.game.slug === slug);
+    const dayList = Array.from({ length: a.days }, (_, i) => new Date(Date.parse(a.from) + i * 86400e3).toISOString().slice(0, 10));
+    const daily = dayList.map((day) => ({ day, plays: rows.reduce((s, r) => s + (r.daily.find((d) => d.day === day)?.plays ?? 0), 0) }));
+    const sum = (f) => rows.reduce((s, r) => s + r.daily.reduce((x, d) => x + (d[f] ?? 0), 0), 0);
+    const totals = {
+      plays: sum('plays'), likes: sum('likes'), comments: sum('comments'),
+      allTimePlays: games.filter((g) => !slug || g.slug === slug).reduce((s, g) => s + g.plays, 0),
+    };
+    const top = rows.map((r) => ({ slug: r.game.slug, name: r.game.name, plays: r.daily.reduce((x, d) => x + (d.plays ?? 0), 0) }))
+      .sort((x, y) => y.plays - x.plays);
+    const max = Math.max(1, ...daily.map((d) => d.plays));
+    out(
+      [
+        `${c.bold(slug || 'All games')} · past ${days} days ${c.dim('(days in UTC)')}`,
+        `Plays ${c.bold(totals.plays)} · Likes ${c.bold(totals.likes)} · Comments ${c.bold(totals.comments)} · All-time plays ${c.bold(totals.allTimePlays)}`,
+        '',
+        c.bold('Daily plays'),
+        ...daily.map((d) => `  ${d.day.slice(5)}  ${c.cyan('█'.repeat(Math.round((d.plays / max) * 30)))} ${d.plays}`),
+        ...(!slug && top.length > 1 ? ['', c.bold('Top games'), ...top.slice(0, 5).map((g, i) => `  ${i + 1}. ${g.name} ${c.dim(g.slug)}  ${g.plays}`)] : []),
+      ].join('\n'),
+      { days, from: a.from, slug: slug || null, totals, daily, games: top },
+    );
+  },
+
+  async comments() {
+    const slug = args._[1];
+    const limit = Math.max(1, Number(args.limit) || 20);
+    const n = await request('GET', '/api/me/notifications', null, { auth: true });
+    const items = n.items.filter((x) => !slug || x.game.slug === slug).slice(0, limit);
+    out(items.length ? items.map((x) => formatComment(x)).join('\n\n') : 'No comments on your games yet', { comments: items });
+  },
+
+  async notifications() {
+    const limit = Math.max(1, Number(args.limit) || 20);
+    const n = await request('GET', '/api/me/notifications', null, { auth: true });
+    const isUnread = (x) => !n.seenAt || x.createdAt > n.seenAt;
+    const items = (args.unread ? n.items.filter(isUnread) : n.items).slice(0, limit);
+    const head = (n.unread ? `${c.bold(n.unread)} unread` : 'No unread notifications') + c.dim(' · open the Phew app to mark them as read');
+    out(
+      [head, ...items.map((x) => `${isUnread(x) ? c.cyan('●') : ' '} ${formatComment(x).replace(/\n/g, '\n  ')}`)].join('\n\n'),
+      { seenAt: n.seenAt, unread: n.unread, notifications: items.map((x) => ({ ...x, unread: isUnread(x) })) },
+    );
+  },
+
   async init() {
     const dir = path.resolve(args._[1] || '.');
     const name = typeof args.name === 'string' ? args.name : path.basename(dir);
@@ -599,6 +652,20 @@ const commands = {
     });
   },
 };
+
+function ago(iso) {
+  const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  if (s < 86400 * 30) return `${Math.floor(s / 86400)}d ago`;
+  return iso.slice(0, 10);
+}
+
+function formatComment(x) {
+  const body = [x.text, x.image ? c.dim('[screenshot]') : ''].filter(Boolean).join(' ');
+  return `${c.bold(x.author.name)} on ${x.game.name} ${c.dim(`(${x.game.slug}) · ${ago(x.createdAt)}`)}\n  ${body}`;
+}
 
 const profileLink = (d) => `${server}/u/${d.id}`;
 
@@ -774,6 +841,12 @@ Develop
                                Upload and publish; --bump raises the patch version if it's already taken
   spec [--lang zh]             Print the full game spec (meant for agents to read)
   categories                   List the categories
+
+Your games
+  stats [slug] [--days 7|30]   Plays per day (days in UTC), likes, comments and top games for your games
+  comments [slug] [--limit n]  Comments players left on your games, newest first
+  notifications [--unread] [--limit n]
+                               Your notifications (comments on your games). Read-only: open the Phew app to mark them as read
 
 Browse
   list [--mine] [--category <c>] [--sort hot|new]

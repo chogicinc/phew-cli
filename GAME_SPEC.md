@@ -230,6 +230,11 @@ Where it's stored:
 | POST | /api/auth/logout | Revoke the current token (log out; needs a token) |
 | POST | /api/auth/logout-all | Revoke all of the developer's tokens (needs a token) |
 | GET | /api/me | The current developer and their games (needs `Authorization: Bearer <token>`) |
+| PATCH | /api/me | Edit your profile: `{name?, bio?, avatar?, banner?}`; avatar / banner take `preset:<id>` or `null` (needs a token; CLI: `phew profile set`) |
+| POST | /api/me/image | Upload an avatar / banner: `{kind: 'avatar'\|'banner', data: base64}`, JPEG / PNG up to 2MB (needs a token) |
+| GET | /api/me/analytics?days=7\|30 | Plays, likes and comments per day (UTC) for each of your games (needs a token; CLI: `phew stats`) |
+| GET | /api/me/notifications | Notifications: comments others left on your games, `{seenAt, unread, items}` (needs a token; CLI: `phew notifications` / `phew comments`, read-only) |
+| POST | /api/me/notifications/seen | Mark notifications as read; only the app calls this, when you open the notifications page |
 | GET | /api/games?category=&sort=hot\|new\|feed | Game list (feed = hot games with a game from the last 14 days mixed in every few) |
 | GET | /api/games/:slug | Game details |
 | POST | /api/games | `{manifest, files: {relativePath: base64}}` publish (needs a token) |
