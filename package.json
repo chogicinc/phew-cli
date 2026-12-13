@@ -1,0 +1,29 @@
+{
+  "name": "phew-cli",
+  "version": "0.2.0",
+  "description": "Publish stress-relief mini-games to Phew from the command line. Built for coding agents.",
+  "type": "module",
+  "bin": {
+    "phew": "phew.js"
+  },
+  "files": [
+    "phew.js",
+    "GAME_SPEC.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chogicinc/phew-cli.git"
+  },
+  "keywords": [
+    "phew",
+    "games",
+    "html5",
+    "cli",
+    "ai-agents",
+    "stress-relief"
+  ],
+  "license": "MIT"
+}
