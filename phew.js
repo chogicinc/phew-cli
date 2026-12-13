@@ -10,11 +10,20 @@ import readline from 'node:readline/promises';
 export const MANIFEST_FILE = 'unwind.json';
 
 export const CATEGORIES = {
-  pop: { name: '捏捏', emoji: '🫧', desc: '泡泡纸、捏捏乐，一下一下按掉烦躁', en: { name: 'Pop', desc: 'Bubble wrap and squishies: press the stress away' } },
-  smash: { name: '破坏', emoji: '💥', desc: '砸、撕、碎，安全地发泄情绪', en: { name: 'Smash', desc: 'Smash, rip and shatter: let it out safely' } },
+  pop: { name: '手感', emoji: '🫧', desc: '泡泡纸、捏捏乐、切肥皂，一下一下按掉烦躁', en: { name: 'Tactile', desc: 'Bubble wrap, squishies and soap cutting: press the stress away' } },
+  smash: { name: '发泄', emoji: '💥', desc: '砸、撕、喊，把烦恼写下来烧掉，安全地发泄情绪', en: { name: 'Vent', desc: 'Smash, rip, shout or burn your worries: let it out safely' } },
   flow: { name: '治愈', emoji: '🌊', desc: '沙子、水流、颜色，慢慢放空', en: { name: 'Flow', desc: 'Sand, water and colour: slow down and drift' } },
-  breathe: { name: '呼吸', emoji: '🌬️', desc: '跟着节奏呼吸，让心率降下来', en: { name: 'Breathe', desc: 'Breathe along and bring your heart rate down' } },
+  breathe: { name: '呼吸', emoji: '🌬️', desc: '跟着节奏呼吸、伸展一下，让心率降下来', en: { name: 'Breathe', desc: 'Breathe along and stretch to bring your heart rate down' } },
   fidget: { name: '指尖', emoji: '🌀', desc: '转、拨、滑，停不下来的小玩具', en: { name: 'Fidget', desc: 'Spin, flick and slide: toys you can\'t put down' } },
+  clean: { name: '清洁', emoji: '🧽', desc: '冲洗、擦拭、撕膜，看着一点点变干净', en: { name: 'Clean', desc: 'Wash, scrub and peel: watch it come clean' } },
+  tidy: { name: '整理', emoji: '🧺', desc: '分类、收纳、排整齐，乱的东西归位', en: { name: 'Tidy', desc: 'Sort, pack and line things up: everything in its place' } },
+  paint: { name: '涂画', emoji: '🎨', desc: '涂色、填色、随手乱画，不用画得好', en: { name: 'Paint', desc: 'Colour, fill and doodle: no skill needed' } },
+  music: { name: '音乐', emoji: '🎵', desc: '敲一敲、弹一弹，跟着节奏或混一段雨声', en: { name: 'Music', desc: 'Tap, play and mix sounds: rhythm, chimes and rain' } },
+  puzzle: { name: '轻解谜', emoji: '🧩', desc: '拼图、配对、合成，慢慢来，不会输', en: { name: 'Puzzle', desc: 'Jigsaws, matching and merging: take your time, you can\'t lose' } },
+  grow: { name: '养成', emoji: '🌱', desc: '种花、养鱼、撸猫，看着它慢慢长大', en: { name: 'Grow', desc: 'Plants, fish and pets: watch them grow' } },
+  wander: { name: '漫游', emoji: '🏞️', desc: '散步、看风景、随便走走，什么都不用做', en: { name: 'Wander', desc: 'Walk around and take in the view: nothing to do' } },
+  sleep: { name: '助眠', emoji: '🌙', desc: '暗色、慢节奏、白噪音，睡前玩一会儿', en: { name: 'Sleep', desc: 'Dark, slow and soothing: something to wind down before bed' } },
+  other: { name: '其他', emoji: '✨', desc: '不属于上面几类的解压小游戏', en: { name: 'Other', desc: 'Stress-relief games that don\'t fit the other categories' } },
 };
 
 export const LIMITS = {

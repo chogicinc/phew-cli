@@ -68,7 +68,7 @@ my-game/
 | slug | yes | Globally unique ID: lowercase letters, digits and hyphens, 3-40 characters. It's yours after the first publish |
 | name | yes | Display name, 1-24 characters |
 | description | yes | 4-140 characters |
-| category | yes | `pop` Pop · `smash` Smash · `flow` Flow · `breathe` Breathe · `fidget` Fidget (`phew categories` describes each) |
+| category | yes | `pop` Tactile · `smash` Vent · `flow` Flow · `breathe` Breathe · `fidget` Fidget · `clean` Clean · `tidy` Tidy · `paint` Paint · `music` Music · `puzzle` Puzzle · `grow` Grow · `wander` Wander · `sleep` Sleep · `other` Other, when nothing else fits (`phew categories` describes each) |
 | version | yes | `x.y.z`; every publish needs a new version |
 | cover | yes | Cover image, see "Cover" below |
 | emoji | no | One emoji for the game, defaults to ✨ |

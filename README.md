@@ -71,7 +71,7 @@ phew login --session <sessionId>   # after you've approved it, collect the token
 | `phew info <slug>` | Show one game |
 | `phew delete <slug> --yes` | Delete one of your games (cannot be undone) |
 | `phew spec` | Print the full game spec (`--lang zh` for Chinese) |
-| `phew categories` | List categories: `pop`, `smash`, `flow`, `breathe`, `fidget` |
+| `phew categories` | List the categories (`pop`, `smash`, `flow`, `breathe`, `fidget`, `clean`, `tidy`, `paint`, `music`, `puzzle`, `grow`, `wander`, `sleep`, `other`) |
 
 Add `--json` to any command for machine-readable output. Errors print `{"ok": false, "error": "...", "details": [...]}` and exit with code 1.
 
