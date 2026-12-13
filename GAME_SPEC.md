@@ -95,6 +95,7 @@ The cover appears on game cards in the app, on the loading screen in the feed, a
 - Allowed file types: html js mjs css json svg png jpg jpeg gif webp mp3 ogg wav m4a woff woff2 ttf txt md wasm,
   plus glb gltf bin obj mtl ktx2 hdr for 3D and mp4 webm for video
 - ≤ 10MB per file, ≤ 15MB in total, at most 200 files
+- Don't inline images, audio or fonts into the html as base64; keep them as separate files. The smaller the entry page, the shorter the loading screen (`phew validate` warns above 2MB)
 - Use **m4a (AAC) or mp3** for audio: iPhones can't decode Ogg Vorbis (`.ogg`), so it plays silent there.
   Convert with `ffmpeg -i in.ogg -c:a aac -b:a 96k out.m4a`. If you play audio through WebAudio yourself, call `audioContext.resume()` in `pointerup` / `click`
   (on touch screens the moment a finger goes down doesn't count as a user gesture); `Unwind.sound.*` and `Unwind.audioContext()` already handle this
@@ -146,7 +147,7 @@ Include it in the entry html:
 > This is the **only** place an absolute path is recommended: the platform serves `/sdk.js`. Without the platform (opening the file locally) the SDK falls back to no-ops.
 
 ```js
-Unwind.ready();           // the game has loaded; the platform hides its loading screen (otherwise it hides after 3 seconds)
+Unwind.ready();           // the first frame is drawn; the platform hides its loading screen right away (otherwise it waits until the page and everything it references has downloaded)
 Unwind.haptic(10);        // haptic feedback, same argument as navigator.vibrate (milliseconds or an array)
 Unwind.relieve(1);        // report "stress relieved" points; they count toward the player's relief stats
 Unwind.sound.pop();       // built-in sounds: pop / tap / crack / whoosh / chime, synthesized with WebAudio, no asset files

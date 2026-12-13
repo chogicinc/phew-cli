@@ -252,7 +252,7 @@ export function isPreset(value, kind) {
   return !!m && Object.hasOwn(kind === 'banner' ? BANNER_PRESETS : AVATAR_PRESETS, m[1]);
 }
 
-const CLI_VERSION = '0.4.0';
+const CLI_VERSION = '0.4.1';
 const DEFAULT_SERVER = "https://d2s7kx548t27n3.cloudfront.net";
 const env = (name) => process.env[`PHEW_${name}`] || process.env[`UNWIND_${name}`];
 const CONFIG_DIR = env('CONFIG_DIR') || path.join(os.homedir(), '.phew');
@@ -351,6 +351,13 @@ function lint(manifest, files) {
   const html = files[manifest.entry]?.toString('utf8') || '';
   if (!html.includes('/sdk.js')) warnings.push(`${manifest.entry} does not include <script src="/sdk.js">, so haptics, sounds, saves and relief stats won't work`);
   if (!/name=["']viewport["']/.test(html)) warnings.push(`${manifest.entry} has no viewport meta tag; it will render tiny on phones`);
+  const entryBytes = files[manifest.entry]?.length || 0;
+  if (entryBytes > 2 * 1024 * 1024) {
+    warnings.push(`${manifest.entry} is ${kb(entryBytes)}: inlined images, audio or fonts make the game slow to load. Keep them as separate files next to ${manifest.entry}`);
+  }
+  if (!Object.entries(files).some(([p, buf]) => /\.(html|js|mjs)$/.test(p) && /\.ready\(\)/.test(buf.toString('utf8')))) {
+    warnings.push('No Unwind.ready() call found: call it once the first frame is drawn, so the loading screen hides at the right moment');
+  }
   const oggs = Object.keys(files).filter((p) => /\.ogg$/i.test(p));
   if (oggs.length) warnings.push(`${oggs.slice(0, 3).join(', ')}${oggs.length > 3 ? ' and others' : ''} are Ogg: iPhones can't decode Ogg Vorbis (silent). Convert to m4a or mp3`);
   for (const [p, buf] of Object.entries(files)) {
