@@ -209,7 +209,50 @@ export function checkCover(buf) {
   return errors;
 }
 
-const CLI_VERSION = '0.2.0';
+export const PROFILE_LIMITS = { nameMin: 2, nameMax: 30, bioMax: 200, imageBytes: 2 * 1024 * 1024 };
+
+export const AVATAR_PRESETS = {
+  bear: { emoji: '🐻', bg: '#7fc77a' },
+  owl: { emoji: '🦉', bg: '#e0574f' },
+  robot: { emoji: '🤖', bg: '#8b6cf6' },
+  tiger: { emoji: '🐯', bg: '#2f6f73' },
+  cat: { emoji: '🐱', bg: '#f7c6d9' },
+  panda: { emoji: '🐼', bg: '#b9e4c9' },
+  fox: { emoji: '🦊', bg: '#ffd98a' },
+  frog: { emoji: '🐸', bg: '#c4b5fd' },
+  octopus: { emoji: '🐙', bg: '#5ec8ff' },
+  unicorn: { emoji: '🦄', bg: '#ffb3c7' },
+  koala: { emoji: '🐨', bg: '#a7d8f0' },
+  rabbit: { emoji: '🐰', bg: '#ffe0a3' },
+  penguin: { emoji: '🐧', bg: '#4c6ef5' },
+  whale: { emoji: '🐳', bg: '#9be7ff' },
+  cactus: { emoji: '🌵', bg: '#ffcf70' },
+  mushroom: { emoji: '🍄', bg: '#7cf2d0' },
+  dog: { emoji: '🐶', bg: '#ff9a4c' },
+  hamster: { emoji: '🐹', bg: '#ffd6e8' },
+  monkey: { emoji: '🐵', bg: '#6bb7ff' },
+  dragon: { emoji: '🐲', bg: '#3fc98a' },
+};
+
+export const BANNER_PRESETS = {
+  night: { colors: ['#1b1440', '#3a2f7a', '#7c4dff'], emoji: ['🌙', '✨', '⭐'] },
+  sunset: { colors: ['#ff9a4c', '#ff3d6e', '#7c3aed'], emoji: ['☀️', '☁️', '☁️'] },
+  ocean: { colors: ['#0ea5e9', '#2563eb', '#1e3a8a'], emoji: ['🌊', '🐚', '🫧'] },
+  forest: { colors: ['#14532d', '#16a34a', '#86efac'], emoji: ['🌲', '🍃', '🌿'] },
+  sakura: { colors: ['#fbcfe8', '#f472b6', '#a855f7'], emoji: ['🌸', '🌸', '💮'] },
+  bubbles: { colors: ['#45d6c8', '#4c6ef5', '#8b6cf6'], emoji: ['🫧', '🫧', '🫧'] },
+  candy: { colors: ['#ffd36b', '#ff7ad9', '#8b6cf6'], emoji: ['🍬', '🍭', '🧁'] },
+  space: { colors: ['#020617', '#312e81', '#db2777'], emoji: ['🪐', '⭐', '☄️'] },
+};
+
+export const DEFAULT_BANNER = 'preset:night';
+
+export function isPreset(value, kind) {
+  const m = /^preset:([a-z]+)$/.exec(String(value || ''));
+  return !!m && Object.hasOwn(kind === 'banner' ? BANNER_PRESETS : AVATAR_PRESETS, m[1]);
+}
+
+const CLI_VERSION = '0.3.0';
 const DEFAULT_SERVER = "https://d2s7kx548t27n3.cloudfront.net";
 const env = (name) => process.env[`PHEW_${name}`] || process.env[`UNWIND_${name}`];
 const CONFIG_DIR = env('CONFIG_DIR') || path.join(os.homedir(), '.phew');
@@ -426,6 +469,15 @@ const commands = {
     out(`${c.bold(developer.name)}${email} ${c.dim(developer.id)} @ ${server}\n${games.length} game${games.length === 1 ? '' : 's'} published`, { developer, games, server });
   },
 
+  async profile() {
+    const sub = args._[1];
+    if (sub === 'presets') return showPresets();
+    if (sub === 'set') return setProfile();
+    if (sub) throw new CliError(`Unknown subcommand: profile ${sub}. Use phew profile, phew profile set or phew profile presets`);
+    const { developer } = await request('GET', '/api/me', null, { auth: true });
+    out(describeProfile(developer), { developer, url: profileLink(developer) });
+  },
+
   async init() {
     const dir = path.resolve(args._[1] || '.');
     const name = typeof args.name === 'string' ? args.name : path.basename(dir);
@@ -548,6 +600,86 @@ const commands = {
   },
 };
 
+const profileLink = (d) => `${server}/u/${d.id}`;
+
+function imageLabel(value, kind) {
+  if (!value) return c.dim('default');
+  const presets = kind === 'avatar' ? AVATAR_PRESETS : BANNER_PRESETS;
+  const id = /^preset:([a-z]+)$/.exec(value)?.[1];
+  if (id && presets[id]) return `${id} ${[presets[id].emoji].flat().join('')}`;
+  return `uploaded image ${c.dim(value.startsWith('/') ? server + value : value)}`;
+}
+
+function describeProfile(d) {
+  return [
+    `${c.dim('Name     ')} ${c.bold(d.name)}`,
+    `${c.dim('Bio      ')} ${d.bio || c.dim('(empty)')}`,
+    `${c.dim('Avatar   ')} ${imageLabel(d.avatar, 'avatar')}`,
+    `${c.dim('Banner   ')} ${imageLabel(d.banner, 'banner')}`,
+    `${c.dim('Email    ')} ${d.email || c.dim('(no Google account linked)')}`,
+    `${c.dim('Followers')} ${d.followers ?? 0} · following ${d.following ?? 0}`,
+    `${c.dim('Profile  ')} ${c.cyan(profileLink(d))}`,
+  ].join('\n');
+}
+
+function showPresets() {
+  const avatars = Object.entries(AVATAR_PRESETS).map(([id, p]) => ({ id, emoji: p.emoji }));
+  const banners = Object.entries(BANNER_PRESETS).map(([id, p]) => ({ id, emoji: p.emoji.join('') }));
+  out(
+    `${c.bold('Avatars')}  (phew profile set --avatar <name>)\n` + avatars.map((a) => `  ${a.emoji} ${a.id}`).join('\n') +
+      `\n\n${c.bold('Banners')}  (phew profile set --banner <name>)\n` + banners.map((b) => `  ${b.emoji} ${b.id}`).join('\n'),
+    { avatars, banners },
+  );
+}
+
+function readImage(file, kind) {
+  const buf = fs.readFileSync(file);
+  const png = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  const jpg = buf[0] === 0xff && buf[1] === 0xd8;
+  if (!png && !jpg) throw new CliError(`--${kind} ${file}: only JPEG or PNG images are supported`);
+  if (buf.length > PROFILE_LIMITS.imageBytes) {
+    throw new CliError(`--${kind} ${file}: image is ${kb(buf.length)}, the limit is ${kb(PROFILE_LIMITS.imageBytes)}`);
+  }
+  return buf.toString('base64');
+}
+
+async function setProfile() {
+  const patch = {};
+  if (args.name !== undefined) {
+    const name = typeof args.name === 'string' ? args.name.trim() : '';
+    if (name.length < PROFILE_LIMITS.nameMin || name.length > PROFILE_LIMITS.nameMax) {
+      throw new CliError(`--name must be ${PROFILE_LIMITS.nameMin}-${PROFILE_LIMITS.nameMax} characters`);
+    }
+    patch.name = name;
+  }
+  if (args.bio !== undefined) {
+    const bio = typeof args.bio === 'string' ? args.bio.trim() : '';
+    if (bio.length > PROFILE_LIMITS.bioMax) throw new CliError(`--bio can be at most ${PROFILE_LIMITS.bioMax} characters (got ${bio.length})`);
+    patch.bio = bio;
+  }
+  const uploads = [];
+  for (const kind of ['avatar', 'banner']) {
+    const v = args[kind];
+    if (v === undefined) continue;
+    const presets = kind === 'avatar' ? AVATAR_PRESETS : BANNER_PRESETS;
+    if (typeof v !== 'string' || !v) throw new CliError(`--${kind} needs a value: a preset name (see phew profile presets), an image file, or none`);
+    const id = v.replace(/^preset:/, '');
+    if (v === 'none') patch[kind] = null;
+    else if (Object.hasOwn(presets, id)) patch[kind] = `preset:${id}`;
+    else if (fs.existsSync(v) && fs.statSync(v).isFile()) uploads.push({ kind, data: readImage(v, kind) });
+    else throw new CliError(`--${kind} "${v}" is neither a preset nor an image file. Presets: ${Object.keys(presets).join(', ')}`);
+  }
+  if (!Object.keys(patch).length && !uploads.length) {
+    throw new CliError('Nothing to change. Use --name, --bio, --avatar or --banner (see phew --help)');
+  }
+
+  let developer;
+  if (Object.keys(patch).length) developer = (await request('PATCH', '/api/me', patch, { auth: true })).developer;
+  for (const u of uploads) developer = (await request('POST', '/api/me/image', u, { auth: true })).developer;
+  if (patch.name && config.token && token === config.token) writeConfig({ ...config, name: developer.name });
+  out(`${c.green('✓')} Profile updated\n${describeProfile(developer)}`, { developer, url: profileLink(developer) });
+}
+
 function canUseBrowser() {
   if (process.env.CI || process.env.SSH_CONNECTION || process.env.SSH_TTY) return false;
   if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return false;
@@ -628,6 +760,10 @@ Account
   login --session <id>         Collect the token after authorizing (pairs with --no-wait)
   login --token <token>        Log in with an existing token
   whoami                       Show the current account and its published games
+  profile                      Show your profile (name, bio, avatar, banner)
+  profile set [--name <name>] [--bio <text>] [--avatar <preset|image|none>] [--banner <preset|image|none>]
+                               Change your profile. Images are JPEG/PNG up to 2MB; none resets to the default
+  profile presets              List the built-in avatars and banners
   logout [--all]               Log out and revoke this machine's token; --all revokes tokens on every device
 
 Develop
