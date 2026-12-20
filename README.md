@@ -5,7 +5,7 @@ Publish stress-relief mini-games to **Phew** from your terminal.
 Phew is a mobile app of tiny games you play to blow off steam: pop bubbles, smash plates, rake sand, breathe.
 Every game is a folder of static HTML/JS that anyone can make, usually with a coding agent (Claude Code, Codex, Cursor…), and publish with this CLI.
 
-The CLI is a single file with no dependencies. It is built for agents: non-interactive, `--json` output on every command, clear errors and non-zero exit codes.
+The CLI is a single file with no dependencies. It supports `--json` output on every command, clear errors and non-zero exit codes.
 
 ## Install
 
@@ -34,6 +34,18 @@ phew publish my-game                               # upload; prints a link to pl
 ```
 
 To ship an update, raise `version` in `unwind.json` or run `phew publish my-game --bump`.
+
+## Upload size and startup
+
+Validate and publish automatically try lossless compression on static PNG and baseline JPEG assets, including the cover. Only smaller results are uploaded. Source images stay unchanged. Profile image uploads use the same compression.
+
+CLI 0.6.0 runs a local browser test before both `phew publish` and `phew publish --dry-run`. It loads the package three times in a 390 × 740 sandbox with caching disabled and models 10 Mbps with 70 ms latency. Timing ends two animation frames after the game sends `Unwind.ready()`. Call it only when the first frame can accept input. The test uses a local SDK and simulated saves, blocks external subresources and leaves your source folder unchanged.
+
+When possible the CLI trials a second build that bundles small synchronous local scripts and preloads resources observed during startup. It keeps the new loading order only if it starts faster and passes the startup checks. It does not lower image quality or change game logic intentionally. Check interactions on a phone, especially if your program depends on script tags or timing.
+
+The target is a median of **1 second**. Slow or unavailable measurements produce a warning by default. Use `--require-fast` to stop before upload unless the measured median is at most one second. Use `--speed-runs 5` to change the sample count (1–9). Run `phew publish . --dry-run --json` for `startup.speed` with per-run timings, resource names, transfer sizes and the optimization decision.
+
+A desktop opens a temporary loopback test page in the default browser. In Codex or with `--browser=attach`, open the local URL printed on stderr in the connected browser within 90 seconds. Keep the tab active until the test ends. In headless environments, or with `--browser=none` or `PHEW_NO_OPEN=1`, the CLI reports a transfer estimate and marks browser timing unavailable. A local test cannot guarantee device or CDN performance.
 
 ## Let your agent build the game
 
@@ -89,7 +101,7 @@ Add `--json` to any command for machine-readable output. Errors print `{"ok": fa
 | `PHEW_TOKEN` | Use this token instead of the saved one (handy in CI) |
 | `PHEW_SERVER` / `--server` | Platform URL, defaults to https://d2s7kx548t27n3.cloudfront.net |
 | `PHEW_CONFIG_DIR` | Store the config somewhere else |
-| `PHEW_NO_OPEN=1` | Don't open a browser during login |
+| `PHEW_NO_OPEN=1` | Skip browser launch for login and use transfer estimates for publishing |
 
 ## Naming
 

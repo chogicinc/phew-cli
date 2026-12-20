@@ -92,6 +92,22 @@ The cover appears on game cards in the app, on the loading screen in the feed, a
 
 `phew validate` checks the cover's format, size and ratio; an invalid cover can't be published.
 
+### Compression and first screen
+
+Starting with CLI 0.5.0, `phew validate`, `phew publish --dry-run` and `phew publish` try lossless compression in memory before size checks. Covers, avatars and banners are included. Static PNGs and supported baseline JPEGs keep their dimensions, alpha and color information. The CLI preserves your files on disk and keeps the original bytes for progressive JPEGs, animations, WebP and anything it cannot safely shrink.
+
+Above **500 KiB** the CLI lists the largest startup files and still allows publishing. It counts the entry HTML, scripts, styles and identifiable local assets once per path. Computed URLs can be missed and deferred literals may be counted. Check a cold load on a phone. Draw the first playable frame and call `Unwind.ready()` before loading later levels.
+
+CLI 0.6.0 runs a local browser test before both `phew publish` and `phew publish --dry-run`. It loads the package three times in a 390 × 740 sandbox with caching disabled and models 10 Mbps with 70 ms latency. Timing ends two animation frames after the game sends `Unwind.ready()`. Call it only when the first frame can accept input. The test uses a local SDK and simulated saves, blocks external subresources and leaves your source folder unchanged.
+
+When possible the CLI trials a second build that bundles small synchronous local scripts and preloads resources observed during startup. It keeps the new loading order only if it starts faster and passes the startup checks. It does not lower image quality or change game logic intentionally. Check interactions on a phone, especially if your program depends on script tags or timing.
+
+The target is a median of **1 second**. Slow or unavailable measurements produce a warning by default. Use `--require-fast` to stop before upload unless the measured median is at most one second. Use `--speed-runs 5` to change the sample count (1–9). Run `phew publish . --dry-run --json` for `startup.speed` with per-run timings, resource names, transfer sizes and the optimization decision.
+
+A desktop opens a temporary loopback test page in the default browser. In Codex or with `--browser=attach`, open the local URL printed on stderr in the connected browser within 90 seconds. Keep the tab active until the test ends. In headless environments, or with `--browser=none` or `PHEW_NO_OPEN=1`, the CLI reports a transfer estimate and marks browser timing unavailable. A local test cannot guarantee device or CDN performance.
+
+`--json` includes `optimization`, `startup` and `warnings`. The publish API also optimizes valid uploads and returns those fields. Older clients must still meet the existing upload limits.
+
 ### Limits
 
 - Allowed file types: html js mjs css json svg png jpg jpeg gif webp mp3 ogg wav m4a woff woff2 ttf txt md wasm,
