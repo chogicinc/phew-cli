@@ -1,6 +1,6 @@
 {
   "name": "phew-cli",
-  "version": "0.4.2",
+  "version": "0.6.1",
   "description": "Publish stress-relief mini-games to Phew from the command line. Built for coding agents.",
   "type": "module",
   "bin": {

@@ -73,6 +73,7 @@ my-game/
 | category | yes | `pop` Tactile · `smash` Vent · `flow` Flow · `breathe` Breathe · `fidget` Fidget · `clean` Clean · `tidy` Tidy · `paint` Paint · `music` Music · `puzzle` Puzzle · `grow` Grow · `wander` Wander · `sleep` Sleep · `other` Other, when nothing else fits (`phew categories` describes each) |
 | version | yes | `x.y.z`; every publish needs a new version |
 | cover | yes | Cover image, see "Cover" below |
+| icon | yes | Icon, see "Icon" below |
 | emoji | no | One emoji for the game, defaults to ✨ |
 | entry | no | Entry html, defaults to `index.html` |
 | orientation | no | `portrait` (default) / `landscape` / `any` |
@@ -85,18 +86,46 @@ The cover appears on game cards in the app, on the loading screen in the feed, a
 
 - Format: **PNG / JPG / WebP** (no SVG: social platforms only accept bitmaps)
 - Size: **portrait 2:3**, at least 600×900, **800×1200** recommended; the ratio may be off by at most 5%
-- File size: ≤ 1MB (a JPG at quality ~85 is usually a few dozen KB)
+- File size: no separate cap (the 10MB per-file limit applies). The app shows small versions the platform generates on demand, and the original is only used for share cards, so there is no need to shrink the cover for load speed
 - Content: the game's name plus a picture that shows how it plays at a glance; leave the top quarter for the title. Don't add platform elements like a "Play" badge; the platform adds those when sharing
 - How: use an image generator, or write an 800×1200 poster page (or the game's title screen) and screenshot it headlessly, for example
   `chrome --headless=new --window-size=800,1200 --screenshot=cover.png file://$PWD/poster.html`
 
 `phew validate` checks the cover's format, size and ratio; an invalid cover can't be published.
 
+### Icon (required)
+
+The icon appears wherever the app needs a small square image (for example the round shortcuts on Home). Its size and file-size rules match a Google Play app icon:
+
+- Format: **PNG**, 24-bit or 32-bit (8-bit RGB or RGBA)
+- Size: **exactly 512×512**
+- File size: ≤ 1MB
+- Content: fill the whole square, with no rounded corners or shadows; the app rounds the corners. Use one bold subject that still reads at 40px, and avoid text
+- How: design the icon on its own (draw it with an image generator, or write a 512×512 page and screenshot it headlessly). Don't crop the cover: it's a portrait poster, and a square crop usually cuts off the subject and the title
+
+`phew validate` checks the icon's format, size and file size; an invalid icon can't be published. From CLI 0.6.1 an icon is required. Games published earlier keep working; add an icon with the next update. Until then the app shows a square crop of the cover.
+
+### Compression and first screen
+
+Starting with CLI 0.5.0, `phew validate`, `phew publish --dry-run` and `phew publish` try lossless compression in memory before size checks. Covers, avatars and banners are included. Static PNGs and supported baseline JPEGs keep their dimensions, alpha and color information. The CLI preserves your files on disk and keeps the original bytes for progressive JPEGs, animations, WebP and anything it cannot safely shrink.
+
+Above **500 KiB** the CLI lists the largest startup files and still allows publishing. It counts the entry HTML, scripts, styles and identifiable local assets once per path. Computed URLs can be missed and deferred literals may be counted. Check a cold load on a phone. Draw the first playable frame and call `Unwind.ready()` before loading later levels.
+
+CLI 0.6.0 runs a local browser test before both `phew publish` and `phew publish --dry-run`. It loads the package three times in a 390 × 740 sandbox with caching disabled and models 10 Mbps with 70 ms latency. Timing ends two animation frames after the game sends `Unwind.ready()`. Call it only when the first frame can accept input. The test uses a local SDK and simulated saves, blocks external subresources and leaves your source folder unchanged.
+
+When possible the CLI trials a second build that bundles small synchronous local scripts and preloads resources observed during startup. It keeps the new loading order only if it starts faster and passes the startup checks. It does not lower image quality or change game logic intentionally. Check interactions on a phone, especially if your program depends on script tags or timing.
+
+The target is a median of **1 second**. Slow or unavailable measurements produce a warning by default. Use `--require-fast` to stop before upload unless the measured median is at most one second. Use `--speed-runs 5` to change the sample count (1–9). Run `phew publish . --dry-run --json` for `startup.speed` with per-run timings, resource names, transfer sizes and the optimization decision.
+
+A desktop opens a temporary loopback test page in the default browser. In Codex or with `--browser=attach`, open the local URL printed on stderr in the connected browser within 90 seconds. Keep the tab active until the test ends. In headless environments, or with `--browser=none` or `PHEW_NO_OPEN=1`, the CLI reports a transfer estimate and marks browser timing unavailable. A local test cannot guarantee device or CDN performance.
+
+`--json` includes `optimization`, `startup` and `warnings`. Compression happens only on your machine; the platform stores exactly what it receives.
+
 ### Limits
 
 - Allowed file types: html js mjs css json svg png jpg jpeg gif webp mp3 ogg wav m4a woff woff2 ttf txt md wasm,
   plus glb gltf bin obj mtl ktx2 hdr for 3D and mp4 webm for video
-- ≤ 10MB per file, ≤ 15MB in total, at most 200 files
+- ≤ 10MB per file, ≤ 30MB in total, at most 200 files
 - Don't inline images, audio or fonts into the html as base64; keep them as separate files. The smaller the entry page, the shorter the loading screen (`phew validate` warns above 2MB)
 - Use **m4a (AAC) or mp3** for audio: iPhones can't decode Ogg Vorbis (`.ogg`), so it plays silent there.
   Convert with `ffmpeg -i in.ogg -c:a aac -b:a 96k out.m4a`. If you play audio through WebAudio yourself, call `audioContext.resume()` in `pointerup` / `click`
@@ -122,7 +151,7 @@ WebGL works fine in the sandbox; three.js, Babylon.js and PlayCanvas all run.
 - Models: `.glb` (single file, recommended) or `.gltf + .bin`; textures: png / jpg / webp, or compressed `.ktx2`; environment maps can be `.hdr`
 - Load by relative path: `new GLTFLoader().load('./models/duck.glb', …)`. Draco / KTX2 decoders (`.js` + `.wasm`) must be in the package too,
   pointed to with `setDecoderPath('./lib/draco/')` / `setTranscoderPath('./lib/basis/')`
-- ≤ 10MB per file and ≤ 15MB per package: compress models first (`gltf-transform optimize in.glb out.glb --compress draco --texture-compress webp`)
+- ≤ 10MB per file and ≤ 30MB per package: compress models first (`gltf-transform optimize in.glb out.glb --compress draco --texture-compress webp`)
 - Phones are limited: `renderer.setPixelRatio(Math.min(devicePixelRatio, 2))`, keep polygon and light counts down, stop the render loop when the page is hidden
 
 ## Mobile experience

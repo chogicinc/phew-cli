@@ -29,10 +29,12 @@ export const CATEGORIES = {
 export const LIMITS = {
   maxFiles: 200,
   maxFileBytes: 10 * 1024 * 1024,
-  maxTotalBytes: 15 * 1024 * 1024,
+  maxTotalBytes: 30 * 1024 * 1024,
 };
 
-export const COVER = { exts: ['.png', '.jpg', '.jpeg', '.webp'], minWidth: 600, minHeight: 900, ratio: 2 / 3, tolerance: 0.05, maxBytes: 1024 * 1024 };
+export const COVER = { exts: ['.png', '.jpg', '.jpeg', '.webp'], minWidth: 600, minHeight: 900, ratio: 2 / 3, tolerance: 0.05 };
+
+export const ICON = { exts: ['.png'], size: 512, maxBytes: 1024 * 1024 };
 
 export const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -109,6 +111,7 @@ export function validateManifest(raw) {
     entry: str('entry', 1, 200, false) || 'index.html',
     emoji: str('emoji', 1, 8, false) || '✨',
     cover: str('cover', 1, 200),
+    icon: str('icon', 1, 200),
     orientation: str('orientation', 3, 10, false) || 'portrait',
     tags: [],
   };
@@ -120,6 +123,9 @@ export function validateManifest(raw) {
   if (!isSafePath(m.entry) || extname(m.entry) !== '.html') errors.push('"entry" must be an .html file inside the package');
   if (m.cover && (!isSafePath(m.cover) || !COVER.exts.includes(extname(m.cover)))) {
     errors.push('"cover" must be a png/jpg/webp image inside the package (no svg: social share cards need a bitmap)');
+  }
+  if (m.icon && (!isSafePath(m.icon) || !ICON.exts.includes(extname(m.icon)))) {
+    errors.push('"icon" must be a .png image inside the package');
   }
   if (raw.leaderboard !== undefined) {
     const lb = raw.leaderboard;
@@ -158,6 +164,9 @@ export function validatePackage(manifestRaw, files) {
     const cover = files[manifest.cover];
     if (!cover) errors.push(`cover file ${manifest.cover} not found`);
     else errors.push(...checkCover(cover));
+    const icon = files[manifest.icon];
+    if (!icon) errors.push(`icon file ${manifest.icon} not found`);
+    else errors.push(...checkIcon(icon));
   }
   return { manifest: errors.length ? null : manifest, errors, totalBytes: total };
 }
@@ -205,7 +214,17 @@ export function checkCover(buf) {
   if (Math.abs(width / height - COVER.ratio) > COVER.ratio * COVER.tolerance) {
     errors.push(`cover must be portrait 2:3 (for example 800×1200), got ${width}×${height}`);
   }
-  if (buf.length > COVER.maxBytes) errors.push(`cover must be ${COVER.maxBytes / 1024 / 1024}MB or smaller; please compress it`);
+  return errors;
+}
+
+export function checkIcon(buf) {
+  const png = buf.length > 26 && buf.toString('hex', 0, 8) === '89504e470d0a1a0a' && buf.toString('latin1', 12, 16) === 'IHDR';
+  if (!png) return ['icon is not a valid PNG image'];
+  const errors = [];
+  const width = buf.readUInt32BE(16), height = buf.readUInt32BE(20);
+  if (width !== ICON.size || height !== ICON.size) errors.push(`icon must be exactly ${ICON.size}×${ICON.size}, got ${width}×${height}`);
+  if (buf[24] !== 8 || (buf[25] !== 2 && buf[25] !== 6)) errors.push('icon must be a 24-bit or 32-bit PNG (8-bit RGB or RGBA)');
+  if (buf.length > ICON.maxBytes) errors.push(`icon must be ${ICON.maxBytes / 1024 / 1024}MB or smaller`);
   return errors;
 }
 
@@ -252,7 +271,750 @@ export function isPreset(value, kind) {
   return !!m && Object.hasOwn(kind === 'banner' ? BANNER_PRESETS : AVATAR_PRESETS, m[1]);
 }
 
-const CLI_VERSION = '0.4.2';
+import { deflateSync, inflateSync } from 'node:zlib';
+import { posix as paths } from 'node:path';
+
+const crcTable = Array.from({ length: 256 }, (_, c) => {
+  for (let i = 0; i < 8; i++) c = (c >>> 1) ^ ((c & 1) ? 0xedb88320 : 0);
+  return c;
+});
+
+function pngCrc(bytes) {
+  let crc = 0xffffffff;
+  for (const b of bytes) crc = (crc >>> 8) ^ crcTable[(crc ^ b) & 255];
+  return (~crc) >>> 0;
+}
+
+function optimizePng(src) {
+  if (src.toString('hex', 0, 8) !== '89504e470d0a1a0a') return src;
+  const parts = [];
+  let start, end;
+  for (let p = 8; p < src.length;) {
+    const size = src.readUInt32BE(p);
+    const type = src.toString('latin1', p + 4, p + 8);
+    const next = p + 12 + size;
+    if (next > src.length || type === 'acTL') return src;
+    if (type === 'IDAT') {
+      if (parts.length >= 8192 || (end && end !== p)) return src;
+      if (pngCrc(src.subarray(p + 4, next - 4)) !== src.readUInt32BE(next - 4)) return src;
+      start ??= p;
+      end = next;
+      parts.push(src.subarray(p + 8, next - 4));
+    }
+    p = next;
+  }
+  if (!parts.length) return src;
+  const raw = inflateSync(Buffer.concat(parts), { maxOutputLength: 48 * 1024 * 1024 });
+  const data = deflateSync(raw, { level: 9 });
+  if (data.length + 12 >= end - start) return src;
+  const chunk = Buffer.alloc(data.length + 12);
+  chunk.writeUInt32BE(data.length);
+  chunk.write('IDAT', 4);
+  data.copy(chunk, 8);
+  chunk.writeUInt32BE(pngCrc(chunk.subarray(4, -4)), chunk.length - 4);
+  return Buffer.concat([src.subarray(0, start), chunk, src.subarray(end)]);
+}
+
+function optimizeJpeg(src) {
+  if (src.readUInt16BE(0) !== 0xffd8) return src;
+  const tables = new Map(), samples = new Map(), blocks = [];
+  let cols, rows, restart = 0, p = 2;
+  while (p < src.length) {
+    if (src[p++] !== 255) return src;
+    const marker = src[p++];
+    const end = p + src.readUInt16BE(p);
+    p += 2;
+    if (end < p || end > src.length) return src;
+    if (marker === 0xc0) {
+      if (src[p] !== 8 || samples.size || end - p !== 6 + 3 * src[p + 5] || src[p + 5] > 4) return src;
+      let h = 1, v = 1;
+      for (let q = p + 6; q < end; q += 3) {
+        const x = src[q + 1] >> 4, y = src[q + 1] & 15;
+        if (!x || !y || x > 4 || y > 4) return src;
+        h = Math.max(h, x); v = Math.max(v, y);
+        samples.set(src[q], x * y);
+      }
+      cols = Math.ceil(src.readUInt16BE(p + 3) / (8 * h));
+      rows = Math.ceil(src.readUInt16BE(p + 1) / (8 * v));
+    } else if (marker === 0xdd) {
+      if (end - p !== 2) return src;
+      restart = src.readUInt16BE(p);
+    } else if (marker === 0xc4) {
+      while (p < end) {
+        if (tables.size >= 8 || end - p < 17) return src;
+        const id = src[p++], codes = [], lookup = new Array(1 << 17);
+        const offset = p + 16;
+        let code = 0;
+        for (let width = 1; width <= 16; width++) {
+          code *= 2;
+          const count = src[p++];
+          for (let n = 0; n < count; n++) {
+            if (code >= (1 << width) - 1 || codes.length >= 256) return src;
+            const item = { code, width, value: src[offset + codes.length], count: 0 };
+            lookup[(1 << width) | code] = item;
+            codes.push(item);
+            code++;
+          }
+        }
+        p += codes.length;
+        if (p > end || tables.has(id)) return src;
+        tables.set(id, { lookup, codes, offset });
+      }
+    } else if (marker === 0xda) {
+      if (!rows || !cols || src[p] !== samples.size || end - p !== 4 + 2 * src[p]) return src;
+      for (let q = p + 1; q < end - 3; q += 2) {
+        const n = samples.get(src[q]), id = src[q + 1];
+        const pair = [tables.get(id >> 4), tables.get(16 + (id & 15))];
+        if (!n || !pair[0] || !pair[1]) return src;
+        for (let j = 0; j < n; j++) blocks.push(pair);
+      }
+      p = end;
+      break;
+    } else if (marker !== 0xdb && marker !== 0xfe && (marker < 0xe0 || marker > 0xef)) return src;
+    p = end;
+  }
+  if (!blocks.length || blocks.length > 10 || cols * rows * blocks.length > 600000) return src;
+  const dest = Buffer.from(src);
+  function scan(write) {
+    let input = p, output = p, left = 0, byte = 0, pending = 0, size = 0;
+    function read(bits) {
+      while (left < bits) {
+        if (input >= src.length) throw Error('Short JPEG');
+        const next = src[input++];
+        if (next === 255 && src[input++] !== 0) throw Error('Unexpected marker');
+        byte = (byte << 8) | next;
+        left += 8;
+      }
+      left -= bits;
+      return (byte >>> left) & ((1 << bits) - 1);
+    }
+    function sendBits(value, bits) {
+      pending = (pending << bits) | value;
+      size += bits;
+      while (size >= 8) {
+        size -= 8;
+        const b = (pending >>> size) & 255;
+        dest[output++] = b;
+        if (b === 255) dest[output++] = 0;
+      }
+    }
+    for (let m = 0; m < cols * rows; m++) {
+      if (restart && m && m % restart === 0) {
+        const marker = 0xffd0 + ((m / restart - 1) & 7);
+        if (src.readUInt16BE(input) !== marker) throw Error('Missing restart');
+        input += 2;
+        left = 0;
+        if (size) sendBits(255 >>> size, 8 - size);
+        dest[output++] = 255;
+        dest[output++] = marker & 255;
+      }
+      for (let j = 0; j < blocks.length; j++) {
+        const pair = blocks[j];
+        for (let k = 0; k < 64;) {
+          const { lookup } = pair[k ? 1 : 0];
+          let key = 1;
+          while (!lookup[key] && key < 65536) key = key * 2 + read(1);
+          const symbol = lookup[key];
+          if (!symbol || (!k && symbol.value > 11)) throw Error('Invalid symbol');
+          const bits = symbol.value & 15;
+          const value = read(bits);
+          if (write) {
+            sendBits(symbol.replacement.code, symbol.replacement.width);
+            sendBits(value, bits);
+          } else symbol.count++;
+          if (k && !symbol.value) break;
+          k += 1 + (symbol.value >> 4);
+          if (k > 64) throw Error('Invalid run');
+        }
+      }
+    }
+    if (input + 2 !== src.length || src.readUInt16BE(input) !== 0xffd9) throw Error('Extra scans');
+    if (size) sendBits(255 >>> size, 8 - size);
+    return output;
+  }
+  scan(false);
+  for (const { codes, offset } of tables.values()) {
+    const sorted = [...codes].sort((a, b) => b.count - a.count);
+    sorted.forEach((symbol, i) => {
+      symbol.replacement = codes[i];
+      dest[offset + i] = symbol.value;
+    });
+  }
+  const end = scan(true);
+  if (end + 2 >= src.length) return src;
+  dest.writeUInt16BE(0xffd9, end);
+  return dest.subarray(0, end + 2);
+}
+
+export function optimizeImages(files) {
+  const images = [];
+  let originalBytes = 0, savedBytes = 0;
+  for (const [name, data] of Object.entries(files)) {
+    originalBytes += data.length;
+    if (!/\.(?:jpe?g|png)$/i.test(name)) continue;
+    let result = data;
+    try {
+      result = /\.png$/i.test(name) ? optimizePng(data) : optimizeJpeg(data);
+    } catch { result = data; }
+    if (result.length < data.length) {
+      files[name] = result;
+      savedBytes += data.length - result.length;
+    }
+    images.push({ name, before: data.length, after: files[name].length });
+  }
+  return { images, originalBytes, savedBytes, totalBytes: originalBytes - savedBytes };
+}
+
+export function checkStartup(manifest, files) {
+  const budgetBytes = 500 * 1024;
+  const queue = new Set([manifest.entry]);
+  const warnings = [];
+  const list = [];
+  let bytes = 0, references = 0;
+  function add(base, url) {
+    if (!url || url.length > 1024 || ++references > 20000) return;
+    if (/^(?:[a-z]+:|\/|#)/i.test(url)) return;
+    let path;
+    try { path = decodeURIComponent(url.split(/[?#]/, 1)[0]); } catch { return; }
+    const name = paths.join(paths.dirname(base), path);
+    if (Object.hasOwn(files, name)) queue.add(name);
+  }
+  function css(base, source) {
+    for (const m of source.matchAll(/(?:url\(\s*|@import\s+)["']?([^"')\s]+)/gi)) add(base, m[1]);
+  }
+  function js(base, source) {
+    for (const m of source.matchAll(/(["'\x60])([^"'\x60\s<>]{1,300}\.[a-z0-9]{2,6}(?:[?#][^"'\x60\s<>]{0,200})?)\1/gi)) {
+      add(/\.[mc]?js(?:[?#]|$)/i.test(m[2]) ? base : manifest.entry, m[2]);
+    }
+  }
+  for (const name of queue) {
+    const data = files[name];
+    list.push({ name, bytes: data.length });
+    bytes += data.length;
+    if (references > 20000) continue;
+    if (/\.css$/i.test(name)) css(name, data.toString());
+    if (/\.m?js$/i.test(name)) js(name, data.toString());
+    if (!/\.html$/i.test(name)) continue;
+    const html = data.toString().replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+    for (const m of html.matchAll(/<(img|script|link|video|audio|source)\b([^<>]*)>/gi)) {
+      const attrs = Object.create(null);
+      for (const a of m[2].matchAll(/(?:^|\s)([\w:-]{1,40})\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+        attrs[a[1].toLowerCase()] = a[2] ?? a[3] ?? a[4];
+      }
+      if (/^lazy$/i.test(attrs.loading)) continue;
+      if (/^(stylesheet|preload|modulepreload)$/i.test(attrs.rel)) add(name, attrs.href);
+      if (attrs.preload !== 'none') add(name, attrs.src);
+      add(name, attrs.poster);
+      if (attrs.srcset && attrs.srcset.length < 65536 && !attrs.srcset.includes('data:')) {
+        for (const item of attrs.srcset.split(',')) add(name, item.trim().split(/\s/, 1)[0]);
+      }
+    }
+    css(name, html);
+    for (const m of html.matchAll(/<script\b[^<>]*>([\s\S]*?)(?:<\/script\s*>|$)/gi)) js(name, m[1]);
+  }
+  list.sort((a, b) => b.bytes - a.bytes);
+  if (references > 20000) warnings.push('Startup scan reached its reference limit. Check loading in a browser.');
+  if (bytes > budgetBytes) {
+    const largest = list.slice(0, 3).map(f => f.name + ' (' + Math.ceil(f.bytes / 1024) + ' KiB)');
+    warnings.push('Estimated first screen exceeds 500 KiB. Load later levels after Unwind.ready() and split large assets. Largest files: ' + largest.join(', '));
+  }
+  return { bytes, budgetBytes, overBudget: bytes > budgetBytes, files: list, warnings };
+}
+
+// Keep this file dependency-free. Both CLI distribution paths inline it.
+import { brotliCompressSync, brotliDecompressSync, constants as brConstants } from 'node:zlib';
+import { randomBytes as speedRandomBytes } from 'node:crypto';
+import { createServer as speedServer } from 'node:http';
+import { readFileSync as readSdk } from 'node:fs';
+import { posix as speedPath } from 'node:path';
+
+const speedProfile = { budgetMs: 1000, mbps: 10, latencyMs: 70, width: 390, height: 740 };
+const sdkForPreview = () => "/* Unwind 解压岛 游戏 SDK —— 游戏在 iframe 中通过 postMessage 与平台通信。\n * 用法：<script src=\"/sdk.js\"></script>，然后调用 Unwind.ready() / haptic() / relieve() / sound.xxx()\n * 存档 Unwind.storage.get() / set(obj) / clear()，排行榜 Unwind.leaderboard.submit(score) / top(n)，都返回 Promise。\n * 不在平台内运行时（本地直接打开）自动降级：存档放在内存（能用 localStorage 时也存一份），排行榜只有自己。 */\n(function () {\n  'use strict';\n  var embedded = window.parent !== window;\n  var muted = false;\n  var paused = false; // 平台把游戏切到后台（App 里切走、预热中）时为 true，重的游戏可以停掉渲染\n  var listeners = [];\n\n  function post(type, data) {\n    if (!embedded) return;\n    try { window.parent.postMessage({ __unwind: true, type: type, data: data }, '*'); } catch (e) {}\n  }\n\n  window.addEventListener('message', function (e) {\n    if (e.source !== window.parent || !e.data || !e.data.__unwind) return;\n    if (e.data.type === 'reply') {\n      var r = e.data.data || {}, p = waiting[r.id];\n      if (!p) return;\n      delete waiting[r.id];\n      if (r.error) p.reject(new Error(r.error)); else p.resolve(r.value === undefined ? null : r.value);\n      return;\n    }\n    if (e.data.type === 'config') {\n      muted = !!e.data.data.muted;\n      var wasPaused = paused;\n      paused = !!e.data.data.paused;\n      if (wasPaused && !paused) resumeFrames();\n      if (master) master.gain.value = muted ? 0 : 0.6;\n      listeners.forEach(function (fn) { try { fn({ muted: muted, paused: paused }); } catch (err) {} });\n    }\n  });\n\n  var nativeRaf = window.requestAnimationFrame && window.requestAnimationFrame.bind(window);\n  var nativeCancel = window.cancelAnimationFrame && window.cancelAnimationFrame.bind(window);\n  var held = {}, released = {}, heldSeq = 0; // 扣住的回调用负数 id，和浏览器给的正数 id 区分开\n  function release(id, cb) {\n    released[id] = nativeRaf(function (t) { delete released[id]; cb(t); });\n  }\n  if (nativeRaf) {\n    window.requestAnimationFrame = function (cb) {\n      if (!paused) return nativeRaf(cb);\n      var id = -(++heldSeq);\n      held[id] = cb;\n      return id;\n    };\n    window.cancelAnimationFrame = function (id) {\n      if (id >= 0) return nativeCancel(id);\n      delete held[id];\n      if (released[id] != null) { nativeCancel(released[id]); delete released[id]; }\n    };\n  }\n  function resumeFrames() {\n    var waiting = held;\n    held = {};\n    for (var id in waiting) release(id, waiting[id]);\n  }\n\n  var ctx = null, master = null, noiseBuf = null;\n\n  function ac() {\n    if (!ctx) {\n      var AC = window.AudioContext || window.webkitAudioContext;\n      if (!AC) return null;\n      ctx = new AC();\n      master = ctx.createGain();\n      master.gain.value = muted ? 0 : 0.6;\n      master.connect(ctx.destination);\n      noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);\n      var d = noiseBuf.getChannelData(0);\n      for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;\n    }\n    if (ctx.state === 'suspended') ctx.resume();\n    return ctx;\n  }\n  ['pointerdown', 'touchstart', 'keydown', 'pointerup', 'touchend', 'click'].forEach(function (ev) {\n    window.addEventListener(ev, function () { ac(); }, { capture: true, passive: true });\n  });\n\n  function env(g, t, attack, decay, peak) {\n    g.gain.setValueAtTime(0.0001, t);\n    g.gain.exponentialRampToValueAtTime(peak, t + attack);\n    g.gain.exponentialRampToValueAtTime(0.0001, t + attack + decay);\n  }\n\n  function tone(type, f0, f1, dur, vol) {\n    var c = ac(); if (!c || muted) return;\n    var t = c.currentTime, o = c.createOscillator(), g = c.createGain();\n    o.type = type;\n    o.frequency.setValueAtTime(f0, t);\n    o.frequency.exponentialRampToValueAtTime(f1, t + dur);\n    env(g, t, 0.004, dur, vol);\n    o.connect(g); g.connect(master);\n    o.start(t); o.stop(t + dur + 0.05);\n  }\n\n  function noise(filterType, freq, dur, vol, sweepTo) {\n    var c = ac(); if (!c || muted) return;\n    var t = c.currentTime, s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();\n    s.buffer = noiseBuf;\n    f.type = filterType;\n    f.frequency.setValueAtTime(freq, t);\n    if (sweepTo) f.frequency.exponentialRampToValueAtTime(sweepTo, t + dur);\n    env(g, t, 0.003, dur, vol);\n    s.connect(f); f.connect(g); g.connect(master);\n    s.start(t, Math.random() * 0.5); s.stop(t + dur + 0.05);\n  }\n\n  var jitter = function (p) { return (p || 1) * (0.92 + Math.random() * 0.16); };\n\n  var sound = {\n    pop: function (pitch) { var k = jitter(pitch); tone('sine', 700 * k, 120 * k, 0.07, 0.5); noise('bandpass', 2500 * k, 0.03, 0.35); },\n    tap: function (pitch) { var k = jitter(pitch); tone('triangle', 900 * k, 600 * k, 0.04, 0.25); },\n    crack: function (pitch) { var k = jitter(pitch); noise('highpass', 1800 * k, 0.18, 0.7); tone('square', 180 * k, 60 * k, 0.08, 0.15); },\n    whoosh: function (pitch) { var k = jitter(pitch); noise('bandpass', 300 * k, 0.4, 0.25, 2400 * k); },\n    chime: function (freq) {\n      var f = freq || 660;\n      tone('sine', f, f * 0.999, 1.4, 0.25);\n      tone('sine', f * 2.01, f * 2, 0.9, 0.08);\n      tone('sine', f * 3.02, f * 3, 0.5, 0.04);\n    },\n  };\n\n  var STATE_MAX = 64 * 1024;\n  var seq = 0, waiting = {};\n\n  function request(type, data) {\n    if (!embedded) return Promise.resolve(offline(type, data));\n    return new Promise(function (resolve, reject) {\n      var id = ++seq;\n      waiting[id] = { resolve: resolve, reject: reject };\n      post(type, { id: id, data: data });\n      setTimeout(function () {\n        if (waiting[id]) { delete waiting[id]; reject(new Error('平台没有响应')); }\n      }, 15000);\n    });\n  }\n\n  var mem = { state: null, best: null };\n  try { mem.state = JSON.parse(localStorage.getItem('unwind.dev.state')); } catch (e) {}\n  function offline(type, data) {\n    if (type === 'storage-get') return mem.state;\n    if (type === 'storage-set' || type === 'storage-clear') {\n      mem.state = type === 'storage-set' ? data : null;\n      try { localStorage.setItem('unwind.dev.state', JSON.stringify(mem.state)); } catch (e) {}\n      return null;\n    }\n    if (type === 'score-submit') {\n      if (mem.best == null || data > mem.best) mem.best = data;\n      return { best: mem.best, rank: 1, improved: mem.best === data, week: { best: mem.best, rank: 1, improved: mem.best === data } };\n    }\n    if (type === 'score-top') {\n      var me = mem.best == null ? null : { rank: 1, score: mem.best };\n      return { entries: me ? [{ rank: 1, name: '我', avatar: null, guest: false, score: mem.best, me: true }] : [], me: me, total: me ? 1 : 0, period: (data && data.period) || 'all' };\n    }\n  }\n\n  var storage = {\n    /** 读取存档；没存过返回 null */\n    get: function () { return request('storage-get'); },\n    /** 保存存档：任意可以 JSON 序列化的值（对象 / 数组 / 数字…），序列化后不超过 64KB；整份覆盖 */\n    set: function (state) {\n      var json;\n      try { json = JSON.stringify(state); } catch (e) { return Promise.reject(new Error('存档必须能被 JSON 序列化')); }\n      if (json === undefined) return Promise.reject(new Error('存档必须能被 JSON 序列化'));\n      if (json.length > STATE_MAX) return Promise.reject(new Error('存档不能超过 64KB'));\n      return request('storage-set', JSON.parse(json));\n    },\n    /** 删除存档 */\n    clear: function () { return request('storage-clear'); },\n  };\n\n  var leaderboard = {\n    /** 提交分数（总榜和本周榜各保留最好成绩），返回 { best, rank, improved, week: { best, rank, improved } } */\n    submit: function (score) {\n      var n = Number(score);\n      if (!isFinite(n)) return Promise.reject(new Error('分数必须是数字'));\n      return request('score-submit', n);\n    },\n    /**\n     * 前 n 名（默认 10，最多 100）。opts.period：'all' 总榜（默认）/ 'week' 本周榜（UTC 每周日 0 点重置）。\n     * 返回 { entries: [{ rank, name, avatar, guest, score, me }], me: { rank, score } | null, total, period, resetsAt? }\n     */\n    top: function (n, opts) {\n      return request('score-top', { limit: Math.max(1, Math.min(100, Number(n) || 10)), period: opts && opts.period === 'week' ? 'week' : 'all' });\n    },\n  };\n\n  var pendingRelief = 0, reliefTimer = null;\n\n  window.Unwind = {\n    version: '1.3.0',\n    embedded: embedded,\n    get muted() { return muted; },\n    get paused() { return paused; },\n    ready: function () { post('ready'); },\n    haptic: function (pattern) {\n      pattern = pattern == null ? 10 : pattern;\n      if (embedded) post('haptic', pattern); // 由平台页面执行，iframe 里的 vibrate 常被浏览器拦截\n      else if (navigator.vibrate) { try { navigator.vibrate(pattern); } catch (e) {} }\n    },\n    relieve: function (points) {\n      var n = Number(points == null ? 1 : points);\n      if (!(n > 0)) return;\n      pendingRelief += Math.min(n, 10);\n      if (!reliefTimer) reliefTimer = setTimeout(function () { post('relieve', pendingRelief); pendingRelief = 0; reliefTimer = null; }, 250);\n    },\n    onConfig: function (fn) { listeners.push(fn); },\n    sound: sound,\n    storage: storage,\n    leaderboard: leaderboard,\n    audioContext: function () { return ac(); },\n  };\n\n  post('hello', { sdk: '1.2.0' });\n  window.addEventListener('load', function () { setTimeout(function () { post('ready'); }, 3000); });\n})();\n";
+
+function wireFile(name, data) {
+  if (data.length >= 1000 && /\.(?:html|css|m?js|svg|json|txt|wasm)$/i.test(name)) {
+    const bytes = brotliCompressSync(data, { params: { [brConstants.BROTLI_PARAM_QUALITY]: 5 } });
+    if (bytes.length < data.length) return { bytes, compressed: true };
+  }
+  return { bytes: data, compressed: false };
+}
+
+function wireMs(bytes) {
+  return (bytes * 8) / (1000 * speedProfile.mbps);
+}
+
+export function estimateSpeed(startup, files) {
+  const parts = startup.files.map(({ name }) => wireFile(name, files[name]));
+  const wireBytes = parts.reduce((n, part) => n + part.bytes.length, 0);
+  const start = performance.now();
+  for (const part of parts) if (part.compressed) brotliDecompressSync(part.bytes);
+  const unpackMs = Math.round((performance.now() - start) * 10) / 10;
+  return {
+    wireBytes,
+    unpackMs,
+    transferEstimateMs: Math.ceil(wireMs(wireBytes) + speedProfile.latencyMs * (parts.length > 1 ? 2 : 1)),
+  };
+}
+
+// Only transform plain synchronous local scripts. Keep the original paths available for
+// other pages, fetch(), and workers. Never inline a module, event handler or an SDK.
+export function startupCandidate(pkg, observed, limits) {
+  const { entry } = pkg.manifest;
+  const original = pkg.files[entry];
+  const html = original.toString('utf8');
+  if (
+    html.length > 2 * 1024 * 1024 ||
+    !Buffer.from(html).equals(original) ||
+    /<base\b|content-security-policy|<template\b|<noscript\b|document\.(?:scripts|currentScript)|document\.write\s*\(|<!--|<svg\b[^>]*\bonload\b/i.test(
+      html,
+    )
+  )
+    return null;
+  const base = speedPath.dirname(entry);
+  const safe = /^(?:\.\/)?[\w/-][\w./-]*$/;
+  const selected = new Set(observed.map((f) => f.name));
+  const bundled = [],
+    preloaded = [],
+    promoted = [];
+  let remaining = 128 * 1024;
+  const scripts = /<script\b[^>]*>[\s\S]*?<\/script\s*>/gi;
+  const hints = new Set();
+  for (const m of html.matchAll(/<link\b[^>]*\brel=["'](?:module)?preload["'][^>]*>/gi)) {
+    const url = m[0].match(/\bhref=["']([^"']+)["']/i)?.[1];
+    if (url) hints.add(speedPath.join(base, url));
+  }
+  const replacements = new Map();
+  const tags = Array.from(html.matchAll(scripts), (m) => m[0]);
+  const occurrences = new Map();
+  for (const tag of tags) occurrences.set(tag, (occurrences.get(tag) || 0) + 1);
+  for (const tag of tags) {
+    const src = tag.match(/^<script\s+src=(["'])([^"']+)\1\s*>\s*<\/script\s*>$/i)?.[2];
+    if (!src || src.startsWith('/') || !safe.test(src) || occurrences.get(tag) !== 1 || !/\.js$/i.test(src))
+      continue;
+    const name = speedPath.join(base, src);
+    const data = pkg.files[name];
+    if (
+      !selected.has(name) ||
+      !data ||
+      hints.has(name) ||
+      data.length > remaining ||
+      data.length > 64 * 1024 ||
+      bundled.includes(name)
+    )
+      continue;
+    const js = data.toString('utf8');
+    if (
+      !Buffer.from(js).equals(data) ||
+      /<\/?script\b|<!--|-->|currentScript|document\s*\.\s*(?:scripts|write)|\bimport\s*(?:\(|\.)|sourceMappingURL|sourceURL/i.test(
+        js,
+      )
+    )
+      continue;
+    replacements.set(tag, '<script>\n' + js + '\n</script>');
+    bundled.push(name);
+    remaining -= data.length;
+  }
+  // A hint never introduces a guessed level or a previously unrequested resource.
+  // Match the browser's destination and credentials. Leave fetch, modules and CORS alone.
+  for (const { name, dest, query, cors } of observed) {
+    if (
+      preloaded.length >= 5 ||
+      !safe.test(name) ||
+      hints.has(name) ||
+      query ||
+      cors ||
+      !['image', 'script', 'style'].includes(dest) ||
+      bundled.includes(name) ||
+      !Object.hasOwn(pkg.files, name) ||
+      name === entry ||
+      !/\.(?:png|jpe?g|webp|gif|avif|css|js)$/i.test(name)
+    )
+      continue;
+    const url = speedPath.relative(base, name);
+    if (!safe.test(url.replace(/^(?:\.\.\/)+/, ''))) continue;
+    const priority = dest === 'image' && !promoted.length ? ' fetchpriority="high"' : '';
+    if (priority) promoted.push(name);
+    preloaded.push({
+      name,
+      tag: '<link rel="preload" as="' + dest + '" href="' + url + '"' + priority + '>',
+    });
+    hints.add(name);
+  }
+  let out = html;
+  const head = html.match(
+    /^(?:\s*<!doctype\s+html\s*>\s*)?(?:<html\b[^>]*>\s*)?(?:<head\b[^>]*>\s*)?(?:<meta\b[^>]*>\s*)*/i,
+  )?.[0];
+  if (head && preloaded.length && (/<head\b/i.test(head) || /<meta\b/i.test(head)))
+    out = head + preloaded.map((x) => x.tag).join('') + html.slice(head.length);
+  else preloaded.length = 0;
+  if (bundled.length) out = out.replace(scripts, (tag) => replacements.get(tag) || tag);
+  const data = Buffer.from(out);
+  const delta = data.length - original.length;
+  if (
+    data.equals(original) ||
+    data.length > limits.maxFileBytes ||
+    pkg.totalBytes + delta > limits.maxTotalBytes
+  )
+    return null;
+  return { data, delta, bundled, preloaded: preloaded.map((x) => x.name) };
+}
+
+function medianSpeed(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const n = sorted.length;
+  return Math.round((sorted[(n - 1) >> 1] + sorted[n >> 1]) / 2);
+}
+
+export function speedSummary(runs) {
+  const valid = runs.length && runs.every((x) => !x.error && Number.isFinite(x.ms) && x.ms >= 0);
+  if (!valid) return { status: 'failed', runs, withinTarget: false };
+  const medianMs = medianSpeed(runs.map((x) => x.ms));
+  return {
+    status: 'measured',
+    runs,
+    medianMs,
+    maxMs: Math.max(...runs.map((x) => x.ms)),
+    withinTarget: medianMs <= speedProfile.budgetMs,
+    withinCount: runs.filter((x) => x.ms <= speedProfile.budgetMs).length,
+    wireBytes: Math.max(...runs.map((x) => x.wireBytes)),
+  };
+}
+
+// This controller runs outside the opaque-origin game. No access to account credentials,
+// real saves, leaderboard writes or the publishing API. Keep its result channel private.
+async function runSpeedPage(cfg) {
+  const label = document.querySelector('output');
+  const post = async (name, obj) => {
+    const r = await fetch(cfg.base + name, { method: 'POST', body: JSON.stringify(obj) });
+    if (!r.ok) throw Error('The local test session ended.');
+    return r.json();
+  };
+  async function measure(url) {
+    const f = document.createElement('iframe');
+    f.setAttribute('sandbox', 'allow-scripts allow-pointer-lock');
+    f.setAttribute('allow', 'autoplay ' + String.fromCharCode(39) + 'none' + String.fromCharCode(39));
+    f.width = cfg.width;
+    f.height = cfg.height;
+    const start = performance.now();
+    const result = await new Promise((resolve) => {
+      let readyMs,
+        ended = false;
+      const elapsed = () => Math.round(performance.now() - start);
+      function finish(error) {
+        if (ended) return;
+        ended = true;
+        clearTimeout(timer);
+        removeEventListener('message', receive);
+        resolve({ ms: elapsed(), readyMs, error });
+      }
+      function receive(event) {
+        if (event.source !== f.contentWindow) return;
+        const obj = event.data;
+        if (obj?.speedError) return finish('Game error: ' + String(obj.speedError).slice(0, 160));
+        if (!obj?.__unwind) return;
+        if (obj.data?.id)
+          f.contentWindow.postMessage(
+            { __unwind: true, type: 'reply', data: { id: obj.data.id, result: null } },
+            '*',
+          );
+        if (obj.type === 'hello')
+          f.contentWindow.postMessage(
+            { __unwind: true, type: 'config', data: { muted: true, paused: false } },
+            '*',
+          );
+        if (obj.type !== 'ready' || readyMs !== undefined) return;
+        readyMs = elapsed();
+        requestAnimationFrame(() => requestAnimationFrame(() => finish()));
+      }
+      const timer = setTimeout(() => finish('No playable frame within 8 seconds'), 8000);
+      addEventListener('message', receive);
+      f.src = url;
+      document.querySelector('main').append(f);
+    });
+    f.remove();
+    return result;
+  }
+  try {
+    let next = await post('begin', {});
+    while (next.url) {
+      label.textContent = next.label;
+      const result = await measure(next.url);
+      next = await post('sample', result);
+    }
+    label.textContent = next.label;
+  } catch (e) {
+    label.textContent = e.message;
+  }
+}
+
+export function selectSpeedPlan(before, after) {
+  return (
+    before.status === 'measured' &&
+    after.status === 'measured' &&
+    after.medianMs + 10 <= before.medianMs &&
+    after.maxMs <= before.maxMs + 60 &&
+    after.wireBytes <= before.wireBytes + 4096
+  );
+}
+
+async function measurePackage(pkg, options) {
+  const { entry } = pkg.manifest;
+  const base = '/' + speedRandomBytes(24).toString('hex') + '/';
+  const sdk = Buffer.from(
+    sdkForPreview().replace("setTimeout(function () { post('ready'); }, 3000)", 'void 0'),
+  );
+  const cache = new Map(),
+    runs = [],
+    trials = [];
+  let origin,
+    session,
+    candidate,
+    finished,
+    timer,
+    started = false;
+  const result = new Promise((resolve) => {
+    finished = resolve;
+  });
+  const finish = (data) => {
+    clearTimeout(timer);
+    finished(data);
+  };
+  const arm = (ms) => {
+    clearTimeout(timer);
+    timer = setTimeout(
+      () =>
+        finish({
+          status: 'unavailable',
+          reason: started ? 'Browser test timed out' : 'Browser did not connect',
+        }),
+      ms,
+    );
+  };
+  function next() {
+    const id = speedRandomBytes(12).toString('hex');
+    const prefix = '/game/' + id + '/';
+    session = { prefix, log: [], end: 0, start: 0 };
+    const count = (candidate ? trials : runs).length + 1;
+    return {
+      url: prefix + entry.split('/').map(encodeURIComponent).join('/'),
+      label: (candidate ? 'Checking optimized build ' : 'Testing startup ') + count + ' / ' + options.runs,
+    };
+  }
+  function record(sample) {
+    const { ms, readyMs, error } = sample;
+    const log = session.log;
+    const assets = log.filter((x) => x.sent <= readyMs);
+    const bad = error || log.find((x) => x.missing && x.start < readyMs)?.missing;
+    const delivered = Math.round(Math.max(0, ...assets.map((x) => x.sent)));
+    const run = {
+      ms,
+      readyMs,
+      deliveredMs: delivered,
+      remainingMs: Math.max(0, (readyMs || 0) - delivered),
+      wireBytes: assets.reduce((n, x) => n + x.bytes, 0),
+      requests: assets.length,
+      files: assets.map((x) => x.name),
+      largest: assets
+        .map(({ name, bytes }) => ({ name, bytes }))
+        .sort((a, b) => b.bytes - a.bytes)
+        .slice(0, 3),
+      ...(bad ? { error: String(bad).slice(0, 180) } : {}),
+    };
+    if (!Number.isFinite(readyMs) || !assets.find((x) => x.name === entry))
+      run.error ||= 'No game ready signal';
+    const list = candidate ? trials : runs;
+    list.push(run);
+    if (!run.error && list.length < options.runs) return next();
+    const before = speedSummary(runs);
+    if (!candidate && before.status === 'measured') {
+      const common = assets.filter((x) => runs.every((r) => r.files.includes(x.name)));
+      candidate = startupCandidate(pkg, common, options.limits);
+      if (candidate) return next();
+    }
+    const after = trials.length ? speedSummary(trials) : null;
+    // Keep the original if a resource needed on the baseline disappeared unintentionally.
+    const sameInputs = before.runs.every((run) =>
+      run.files.every(
+        (name) => candidate?.bundled.includes(name) || trials.some((r) => r.files.includes(name)),
+      ),
+    );
+    const use = after && sameInputs && selectSpeedPlan(before, after);
+    const selected = use ? after : before;
+    const plan = candidate
+      ? {
+          applied: !!use,
+          bundled: candidate.bundled,
+          preloaded: candidate.preloaded,
+          beforeMs: before.medianMs,
+          trialMs: after.medianMs,
+          trialError: after.runs.find((x) => x.error)?.error,
+        }
+      : { applied: false };
+    const label =
+      selected.status === 'measured'
+        ? 'Startup median ' + selected.medianMs + ' ms. You can close this tab.'
+        : 'Startup check failed. See the terminal for details.';
+    return { label, report: { ...selected, plan }, data: use ? candidate.data : null };
+  }
+  const errorHook =
+    '<script>(()=>{const fail=n=>parent.postMessage({speedError:n},"*");' +
+    'addEventListener("error",e=>{if(e.target===window)fail("script at line "+e.lineno);else if(e.target.tagName==="SCRIPT")fail("script load")},true);' +
+    'addEventListener("unhandledrejection",()=>fail("unhandled rejection"));document.currentScript.remove()})()</script>';
+  const web = speedServer(async (req, res) => {
+    const deny = () => {
+      res.writeHead(404);
+      res.end();
+    };
+    try {
+      if ('http://' + req.headers.host !== origin) return deny();
+      const pathname = new URL(req.url, origin).pathname;
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (req.method === 'GET' && pathname === base && !started) {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader(
+          'Content-Security-Policy',
+          "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+        );
+        const cfg = JSON.stringify({ ...speedProfile, base });
+        return res.end(
+          '<!doctype html><meta charset=utf-8><title>Phew startup test</title>' +
+            '<style>body{background:#f3f6f1;color:#274339;font:16px system-ui;text-align:center}output{display:block;margin:16px}iframe{border:none;border-radius:18px}</style>' +
+            '<main><output>Starting local game test</output></main><script>(' +
+            runSpeedPage.toString() +
+            ')(' +
+            cfg +
+            ')</script>',
+        );
+      }
+      if (
+        req.method === 'POST' &&
+        req.headers.origin === origin &&
+        [base + 'begin', base + 'sample'].includes(pathname)
+      ) {
+        let body = '';
+        for await (const chunk of req) {
+          body += chunk;
+          if (body.length > 4096) return deny();
+        }
+        let reply;
+        if (pathname === base + 'begin' && !started) {
+          started = true;
+          reply = next();
+        } else if (pathname === base + 'sample' && session) {
+          const sample = JSON.parse(body);
+          if (!Number.isFinite(sample.ms) || sample.ms < 0 || sample.ms > 60000) return deny();
+          reply = record(sample);
+        } else return deny();
+        res.setHeader('Content-Type', 'application/json');
+        if (!reply.report) {
+          arm(15000);
+          return res.end(JSON.stringify(reply));
+        }
+        session = null;
+        return res.end(JSON.stringify({ label: reply.label }), () => finish(reply));
+      }
+      const current = session;
+      if (
+        !current ||
+        req.method !== 'GET' ||
+        !(pathname.startsWith(current.prefix) || pathname === '/sdk.js')
+      )
+        return deny();
+      const name =
+        pathname === '/sdk.js' ? pathname : decodeURIComponent(pathname.slice(current.prefix.length));
+      const now = performance.now();
+      if (!current.start) current.start = now;
+      const start = now - current.start;
+      if (current.log.length >= 600) return deny();
+      if (name !== '/sdk.js' && !Object.hasOwn(pkg.files, name)) {
+        current.log.push({ missing: 'Missing local resource: ' + name.slice(0, 130), start });
+        return deny();
+      }
+      const file = name === '/sdk.js' ? sdk : name === entry && candidate ? candidate.data : pkg.files[name];
+      if (!cache.has(file)) cache.set(file, wireFile(name, file));
+      const packed = cache.get(file);
+      const sent = Math.max(start + speedProfile.latencyMs, current.end) + wireMs(packed.bytes.length);
+      current.end = sent;
+      current.log.push({
+        name,
+        start,
+        sent,
+        bytes: packed.bytes.length,
+        query: req.url.includes('?'),
+        dest: req.headers['sec-fetch-dest'],
+        cors: req.headers['sec-fetch-mode'] === 'cors',
+      });
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      const ext = speedPath.extname(name).toLowerCase();
+      res.setHeader('Content-Type', options.mime[ext] || 'application/octet-stream');
+      res.setHeader(
+        'Content-Security-Policy',
+        "sandbox allow-scripts allow-pointer-lock; frame-ancestors 'self'; default-src " +
+          origin +
+          " blob: data: 'unsafe-inline' 'unsafe-eval'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'",
+      );
+      const br = name !== entry && packed.compressed && /\bbr\b/.test(req.headers['accept-encoding'] || '');
+      if (br) res.setHeader('Content-Encoding', 'br');
+      // The error observer is preview-only and is excluded from the traffic budget.
+      const body =
+        name === entry
+          ? file
+              .toString('utf8')
+              .replace(
+                /^(\s*(?:<!doctype\s+html\s*>\s*)?(?:<html\b[^>]*>\s*)?(?:<head\b[^>]*>\s*)?(?:<meta\b[^>]*>\s*)*)/i,
+                (prefix) => prefix + errorHook,
+              )
+          : br
+            ? packed.bytes
+            : file;
+      const task = setTimeout(() => res.end(body), Math.max(0, current.start + sent - performance.now()));
+      task.unref();
+      res.on('close', () => clearTimeout(task));
+    } catch {
+      deny();
+    }
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      web.once('error', reject);
+      web.listen(0, '127.0.0.1', resolve);
+    });
+    origin = 'http://127.0.0.1:' + web.address().port;
+    arm(options.attach ? 90000 : 18000);
+    const connected = options.open(origin + base);
+    if (!connected) return { status: 'unavailable', reason: 'Could not open local test page' };
+    const reply = await result;
+    if (reply.data) {
+      pkg.totalBytes += reply.data.length - pkg.files[entry].length;
+      pkg.files[entry] = reply.data;
+    }
+    return reply.report || reply;
+  } finally {
+    clearTimeout(timer);
+    web.close();
+    web.closeAllConnections();
+  }
+}
+
+export async function checkPlayable(pkg, options) {
+  const estimated = estimateSpeed(pkg.startup, pkg.files);
+  const output = { ...speedProfile, estimated };
+  if (!options.open)
+    return {
+      ...output,
+      status: 'unavailable',
+      reason: 'No browser available. Use --browser=attach to connect one.',
+    };
+  try {
+    return { ...output, ...(await measurePackage(pkg, options)) };
+  } catch (e) {
+    return { ...output, status: 'unavailable', reason: e.message };
+  }
+}
+
+const CLI_VERSION = '0.6.1';
 const DEFAULT_SERVER = "https://d2s7kx548t27n3.cloudfront.net";
 const env = (name) => process.env[`PHEW_${name}`] || process.env[`UNWIND_${name}`];
 const CONFIG_DIR = env('CONFIG_DIR') || path.join(os.homedir(), '.phew');
@@ -349,13 +1111,13 @@ function lint(manifest, files) {
   const warnings = [];
   if (manifest.description === PLACEHOLDER_DESC) warnings.push(`the description in ${MANIFEST_FILE} is still the template placeholder; describe the real gameplay`);
   const html = files[manifest.entry]?.toString('utf8') || '';
-  if (!html.includes('/sdk.js')) warnings.push(`${manifest.entry} does not include <script src="/sdk.js">, so haptics, sounds, saves and relief stats won't work`);
+  if (!html.includes('/sdk.js') && !/window\.Unwind\s*=/.test(html)) warnings.push(`${manifest.entry} does not include <script src="/sdk.js">, so haptics, sounds, saves and relief stats won't work`);
   if (!/name=["']viewport["']/.test(html)) warnings.push(`${manifest.entry} has no viewport meta tag; it will render tiny on phones`);
   const entryBytes = files[manifest.entry]?.length || 0;
   if (entryBytes > 2 * 1024 * 1024) {
     warnings.push(`${manifest.entry} is ${kb(entryBytes)}: inlined images, audio or fonts make the game slow to load. Keep them as separate files next to ${manifest.entry}`);
   }
-  if (!Object.entries(files).some(([p, buf]) => /\.(html|js|mjs)$/.test(p) && /\.ready\(\)/.test(buf.toString('utf8')))) {
+  if (!Object.entries(files).some(([p, buf]) => /\.(html|js|mjs)$/.test(p) && /\.ready(?:\?\.)?\s*\(\)/.test(buf.toString('utf8')))) {
     warnings.push('No Unwind.ready() call found: call it once the first frame is drawn, so the loading screen hides at the right moment');
   }
   const oggs = Object.keys(files).filter((p) => /\.ogg$/i.test(p));
@@ -375,9 +1137,68 @@ function lint(manifest, files) {
 
 function checkPackage(dir) {
   const pkg = readPackage(dir);
+  const optimization = optimizeImages(pkg.files);
   const { manifest, errors, totalBytes } = validatePackage(pkg.manifestRaw, pkg.files);
   if (!manifest) throw new CliError('Package validation failed', errors);
-  return { ...pkg, manifest, totalBytes, warnings: lint(manifest, pkg.files) };
+  const startup = checkStartup(manifest, pkg.files);
+  const warnings = [...lint(manifest, pkg.files), ...startup.warnings];
+  return { ...pkg, manifest, totalBytes, startup, optimization, warnings };
+}
+
+async function preflight(pkg) {
+  const mode = args.browser || 'auto';
+  if (!['auto', 'attach', 'none'].includes(mode)) throw new CliError('Use --browser=auto, attach or none');
+  const runs = Number(args['speed-runs'] ?? 3);
+  if (args['speed-runs'] === true || !Number.isInteger(runs) || runs < 1 || runs > 9) throw new CliError('--speed-runs must be 1 to 9');
+  const attach = mode === 'attach' || (mode === 'auto' && !env('NO_OPEN') && !!process.env.CODEX_SESSION_ID);
+  const open = attach ? url => {
+    console.error('Open this local benchmark in the connected browser now (90 s): ' + url);
+    return true;
+  } : mode === 'auto' && canUseBrowser() && !env('NO_OPEN') ? openBrowser : null;
+  const speed = await checkPlayable(pkg, { runs, attach, open, mime: MIME, limits: LIMITS });
+  if (speed.plan?.applied) {
+    const check = validatePackage(pkg.manifestRaw, pkg.files);
+    if (!check.manifest) throw new CliError('Optimized package validation failed', check.errors);
+    pkg.totalBytes = check.totalBytes;
+    pkg.startup = checkStartup(pkg.manifest, pkg.files);
+    pkg.warnings = [...lint(pkg.manifest, pkg.files), ...pkg.startup.warnings];
+  }
+  if (speed.status !== 'measured') {
+    pkg.warnings.push('Playable time unverified. ' + (speed.reason || speed.runs.at(-1).error));
+  } else {
+    // The static list includes runtime strings for later levels. Keep it in JSON but prefer
+    // actual first-frame traffic for the user-facing warning.
+    pkg.warnings = pkg.warnings.filter(w => !w.startsWith('Estimated first screen exceeds '));
+    const worst = speed.runs.reduce((a,b) => a.ms > b.ms ? a : b);
+    if (!speed.withinTarget) pkg.warnings.push(worst.remainingMs > 350
+      ? 'Above 1 s. Profile initialization after the last response. Defer shader, texture and sound setup that the first interaction does not use.'
+      : 'Above 1 s. Load later images, models and audio after Unwind.ready(). Largest startup files: ' +
+        worst.largest.map(x => x.name + ' (' + kb(x.bytes) + ')').join(', '));
+    else if (speed.maxMs > speed.budgetMs) pkg.warnings.push('Some runs exceeded 1 s. Check network variance and first-frame initialization.');
+    if (speed.wireBytes > pkg.startup.budgetBytes) pkg.warnings.push('Browser startup traffic exceeded 500 KiB. Check the first-frame request list.');
+    if (speed.plan?.trialError) pkg.warnings.push('Kept original loading order after a failed optimization trial.');
+  }
+  pkg.startup.speed = speed;
+  if (args['require-fast'] && !speed.withinTarget) throw new CliError('Startup did not pass the measured 1 s median target. Nothing uploaded.', pkg.warnings);
+}
+
+function speedText(speed) {
+  if (!speed) return '';
+  if (speed.status !== 'measured') return '\nTransfer estimate only: ' + speed.estimated.transferEstimateMs + ' ms (no browser result)';
+  const plan = speed.plan;
+  return '\nLocal cold start (' + speed.mbps + ' Mbps, ' + speed.latencyMs + ' ms latency): ' +
+    speed.medianMs + ' ms median, ' + speed.maxMs + ' ms max, ' + speed.withinCount + '/' + speed.runs.length +
+    ' within 1 s, ' + kb(speed.wireBytes) + ' delivered' +
+    (plan?.applied ? '\nApplied faster entry: ' + plan.beforeMs + ' → ' + speed.medianMs + ' ms (' +
+      plan.bundled.length + ' bundled, ' + plan.preloaded.length + ' preloaded)' : '');
+}
+
+function formatReport({ optimization, startup }) {
+  const { images, savedBytes } = optimization;
+  const changed = images.filter(img => img.after < img.before).length;
+  return 'Lossless compression: ' + changed + '/' + images.length + ' PNG/JPEG files reduced, ' + kb(savedBytes) +
+    ' saved (source files unchanged)\nFirst screen estimate: ' + Math.ceil(startup.bytes / 1024) +
+    ' / ' + startup.budgetBytes / 1024 + ' KiB (static scan, dynamic or deferred assets may differ)' + speedText(startup.speed);
 }
 
 const kb = (n) => (n < 1024 * 1024 ? (n / 1024).toFixed(1) + ' KB' : (n / 1024 / 1024).toFixed(2) + ' MB');
@@ -554,7 +1375,7 @@ const commands = {
       description: typeof args.description === 'string' ? args.description : PLACEHOLDER_DESC,
       category, version: '1.0.0',
       emoji: typeof args.emoji === 'string' ? args.emoji : CATEGORIES[category].emoji,
-      cover: 'cover.png', orientation: 'portrait', tags: [],
+      cover: 'cover.png', icon: 'icon.png', orientation: 'portrait', tags: [],
     };
     fs.writeFileSync(path.join(dir, MANIFEST_FILE), JSON.stringify(manifest, null, 2) + '\n');
     fs.writeFileSync(path.join(dir, 'index.html'), TEMPLATE_HTML.replace('{{NAME}}', name));
@@ -562,24 +1383,27 @@ const commands = {
     out(
       `${c.green('✓')} Created a game template in ${dir}\n` +
         `  ${MANIFEST_FILE}  manifest (remember to edit the description)\n  index.html   entry point\n  AGENTS.md    instructions for your coding agent\n` +
-        `  ${c.yellow('cover.png')}    you still need to add a cover: portrait 2:3, 800×1200 PNG/JPG recommended\n\n` +
+        `  ${c.yellow('cover.png')}    you still need to add a cover: portrait 2:3, 800×1200 PNG/JPG recommended\n` +
+        `  ${c.yellow('icon.png')}     you still need to add an icon: 512×512 PNG, ≤1MB\n\n` +
         `Next: edit index.html → ${c.cyan(`phew validate ${args._[1] || '.'}`)} → ${c.cyan(`phew publish ${args._[1] || '.'}`)}`,
       { dir, manifest, files: [MANIFEST_FILE, 'index.html', 'AGENTS.md'] },
     );
   },
 
   async validate() {
-    const { manifest, files, totalBytes, warnings } = checkPackage(args._[1]);
+    const { manifest, files, totalBytes, warnings, optimization, startup } = checkPackage(args._[1]);
+    startup.estimate = estimateSpeed(startup, files);
     const count = Object.keys(files).length;
     out(
-      `${c.green('✓')} ${manifest.name} (${manifest.slug}@${manifest.version}) is valid · ${count} file${count === 1 ? '' : 's'} · ${kb(totalBytes)}` +
+      `${c.green('✓')} ${manifest.name} (${manifest.slug}@${manifest.version}) is valid · ${count} file${count === 1 ? '' : 's'} · ${kb(totalBytes)}\n${formatReport({ optimization, startup })}` +
         (warnings.length ? '\n' + warnings.map((w) => `${c.yellow('⚠')} ${w}`).join('\n') : ''),
-      { manifest, fileCount: count, totalBytes, warnings },
+      { manifest, fileCount: count, totalBytes, warnings, optimization, startup },
     );
   },
 
   async publish() {
     const pkg = checkPackage(args._[1]);
+    await preflight(pkg);
     let { manifest } = pkg;
     if (args.bump) {
       const remote = await request('GET', `/api/games/${manifest.slug}`).catch(() => null);
@@ -587,22 +1411,30 @@ const commands = {
         const next = bumpPatch(remote.game.version);
         pkg.manifestRaw.version = next;
         manifest = { ...manifest, version: next };
-        fs.writeFileSync(pkg.mf, JSON.stringify(pkg.manifestRaw, null, 2) + '\n');
-        if (!JSON_MODE) console.log(c.dim(`Version bumped to ${next} (written back to ${MANIFEST_FILE})`));
+        if (!args['dry-run']) fs.writeFileSync(pkg.mf, JSON.stringify(pkg.manifestRaw, null, 2) + '\n');
+        if (!JSON_MODE && !args['dry-run']) console.log(c.dim(`Version bumped to ${next} (written back to ${MANIFEST_FILE})`));
       }
     }
+    const report = { totalBytes: pkg.totalBytes, optimization: pkg.optimization, startup: pkg.startup, warnings: pkg.warnings };
+    if (!JSON_MODE) console.log(formatReport(pkg));
     if (!JSON_MODE) pkg.warnings.forEach((w) => console.log(`${c.yellow('⚠')} ${w}`));
     if (args['dry-run']) {
-      return out(`${c.green('✓')} dry run: ${manifest.slug}@${manifest.version} is ready to publish (nothing uploaded)`, { dryRun: true, manifest, warnings: pkg.warnings });
+      return out(`${c.green('✓')} dry run: ${manifest.slug}@${manifest.version} is ready to publish (nothing uploaded)`, { dryRun: true, manifest, ...report });
     }
     const files = Object.fromEntries(Object.entries(pkg.files).map(([k, v]) => [k, v.toString('base64')]));
-    const { game } = await request('POST', '/api/games', { manifest: pkg.manifestRaw, files }, { auth: true });
+    const { game, warnings = [] } = await request('POST', '/api/games', { manifest: pkg.manifestRaw, files }, { auth: true });
+    for (const warning of warnings) {
+      if (pkg.warnings.includes(warning) || (pkg.startup.speed.status === 'measured' &&
+          warning.startsWith('Estimated first screen exceeds '))) continue;
+      pkg.warnings.push(warning);
+      if (!JSON_MODE) console.log(c.yellow('⚠') + ' ' + warning);
+    }
     const playUrl = `${server}/#/play/${game.slug}`;
     out(
       `${c.green('✓')} Published ${c.bold(game.name)} ${c.dim(`${game.slug}@${game.version}`)}\n` +
         `  Play: ${c.cyan(playUrl)}` +
         (game.hidden ? `\n${c.yellow('⚠')} This game is unlisted, so players can't see it yet. Run ${c.cyan(`phew relist ${game.slug}`)} to put it back` : ''),
-      { game, playUrl, warnings: pkg.warnings },
+      { game, playUrl, ...report },
     );
   },
 
@@ -726,10 +1558,15 @@ function showPresets() {
 }
 
 function readImage(file, kind) {
-  const buf = fs.readFileSync(file);
+  let buf = fs.readFileSync(file);
   const png = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
   const jpg = buf[0] === 0xff && buf[1] === 0xd8;
   if (!png && !jpg) throw new CliError(`--${kind} ${file}: only JPEG or PNG images are supported`);
+  const key = png ? 'image.png' : 'image.jpg';
+  const files = { [key]: buf };
+  const { savedBytes } = optimizeImages(files);
+  buf = files[key];
+  if (savedBytes && !JSON_MODE) console.log(kind + ' compressed losslessly, ' + kb(savedBytes) + ' saved');
   if (buf.length > PROFILE_LIMITS.imageBytes) {
     throw new CliError(`--${kind} ${file}: image is ${kb(buf.length)}, the limit is ${kb(PROFILE_LIMITS.imageBytes)}`);
   }
@@ -862,9 +1699,12 @@ Account
 Develop
   init [dir] [--name <name>] [--category ${Object.keys(CATEGORIES).join('|')}] [--slug] [--emoji] [--force]
                                Create a game template (including AGENTS.md for coding agents)
-  validate [dir]               Validate locally (same rules as the server) and flag common problems
+  validate [dir]               Preview lossless compression and check first-screen size locally
   publish [dir] [--bump] [--dry-run]
-                               Upload and publish; --bump raises the patch version if it's already taken
+                               Optimize and test local startup before upload. --bump handles taken versions
+    --speed-runs 1..9          Cold starts per build (default 3), target median 1 s
+    --browser auto|attach|none Use desktop browser, print a local URL, or report estimates only
+    --require-fast             Stop before upload unless measured median is at most 1 s
   spec [--lang zh]             Print the full game spec (meant for agents to read)
   categories                   List the categories
 
@@ -906,12 +1746,15 @@ This is a mobile web stress-relief mini-game to be published on Phew (${server})
   leaderboards: \`Unwind.leaderboard.submit(score)\` / \`top(10)\` (for timed games add \`"leaderboard": { "ascending": true }\` to ${MANIFEST_FILE})
 - 3D: three.js and other WebGL engines work; put the engine and .glb / .gltf / .ktx2 / .hdr assets in the game folder and load them by relative path
 - Built for phones: touch input (pointer events), full screen, buttons ≥44px, keep the top 56px clear for the platform's back bar
+- Keep startup under 500 KiB. Draw the first playable frame, call Unwind.ready(), then load later levels on demand. Aim for a playable frame in 1 s. Run phew publish . --dry-run. If a local benchmark URL is printed, open it with the connected browser.
 - Relief first: no failing, no timers, instant visual + sound + haptic feedback
 - Use the platform SDK: \`<script src="/sdk.js"></script>\` → \`Unwind.ready() / haptic() / relieve(n) / sound.pop()\`
 - Categories: ${Object.entries(CATEGORIES).map(([k, v]) => `\`${k}\` ${v.en.name}`).join(' · ')}
 - Limits: ≤${LIMITS.maxFileBytes / 1024 / 1024}MB per file, ≤${LIMITS.maxTotalBytes / 1024 / 1024}MB in total
-- **A cover is required**: \`cover.png\` (or jpg/webp), portrait 2:3, 800×1200 recommended, ≤1MB, leave room for the title at the top.
+- **A cover is required**: \`cover.png\` (or jpg/webp), portrait 2:3, at least 600×900, 800×1200 recommended, leave room for the title at the top.
   You can write an 800×1200 poster page and screenshot it headlessly: \`chrome --headless=new --window-size=800,1200 --screenshot=cover.png file://$PWD/poster.html\`
+- **An icon is required**: \`icon.png\`, exactly 512×512, 24-bit or 32-bit PNG, ≤1MB. Design it separately; don't crop the cover.
+  Fill the whole square: no rounded corners or shadows, the app rounds the corners. One bold shape, readable at 40px.
 
 ## Publishing
 
