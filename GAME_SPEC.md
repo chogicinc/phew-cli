@@ -13,6 +13,8 @@ phew init my-game --name "My Game" --category pop             # create a templat
 # …edit my-game/index.html…
 phew validate my-game                                          # validate locally, with exactly the server's rules
 phew publish my-game                                           # upload; raise version before publishing again, or add --bump
+phew unlist my-game                                            # take it down for now: players can't find or open it; versions, saves, leaderboards and stats are kept
+phew relist my-game                                            # put it back, exactly as it was
 ```
 
 Every command supports `--json` (machine-readable output) and exits non-zero on failure. In non-interactive environments you can set `PHEW_SERVER` and `PHEW_TOKEN` instead of logging in.
@@ -184,7 +186,7 @@ Where it's stored:
 - Players who aren't signed in are **guests**: the platform gives the device (on the web, the browser) a long-lived guest identity, and saves and leaderboards are stored on the server the same way;
   guests show up as "Guest XXXX" on leaderboards. When a guest signs in, their saves and scores merge into the account (the guest's save is used if the account has none for this game; otherwise the account's wins)
 - `set` is cheap, so call it whenever progress changes: the platform coalesces rapid `set` calls into one write, and saves immediately when the game is switched away, paused or sent to the background
-- Only this game can read and write its saves; other games can't see them. When the author deletes a game, every player's saves and leaderboard entries for it are deleted too
+- Only this game can read and write its saves; other games can't see them. When the author deletes a game, every player's saves and leaderboard entries for it are deleted too. To take a game down for now, use `phew unlist` instead: saves and leaderboards are kept, and after `phew relist` players carry on where they left off
 - Your save format may change later: keep a version number in it (like `{ v: 2, ... }`) and migrate old versions when you read them
 - Leaderboards rank higher scores first by default; for timed games put `"leaderboard": { "ascending": true }` in `unwind.json`
 - In the app, a trophy button under the game opens the leaderboard (This Week / All Time). It appears once the game has received a score, or when `unwind.json` declares `leaderboard`
@@ -241,7 +243,9 @@ Where it's stored:
 | GET | /api/games?category=&sort=hot\|new\|feed | Game list (feed = hot games with a game from the last 14 days mixed in every few) |
 | GET | /api/games/:slug | Game details |
 | POST | /api/games | `{manifest, files: {relativePath: base64}}` publish (needs a token) |
-| DELETE | /api/games/:slug | Delete one of your games (needs a token) |
+| POST | /api/games/:slug/unlist | Unlist one of your games: nobody else can find or open it; all versions, player saves, leaderboards, stats and comments are kept (needs a token; CLI: `phew unlist`) |
+| POST | /api/games/:slug/relist | Put it back (needs a token; CLI: `phew relist`). Publishing a new version while unlisted does not relist it |
+| DELETE | /api/games/:slug | Delete one of your games with all its saves and leaderboards; cannot be undone (needs a token) |
 | GET / PUT / DELETE | /api/games/:slug/state | The current player's save for this game; PUT `{state}`, ≤64KB. The player is identified by a sign-in token or a guest id (`Bearer guest-<uuid>`). In games, use `Unwind.storage` |
 | GET | /api/games/:slug/leaderboard?limit=10&period=all\|week | Top n `{entries, me, total, ascending, period, resetsAt?}`; `week` is this week's board |
 | POST | /api/games/:slug/leaderboard | `{score}` submit a score (sign-in token or guest id); only the best is kept. In games, use `Unwind.leaderboard` |

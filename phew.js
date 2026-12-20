@@ -252,7 +252,7 @@ export function isPreset(value, kind) {
   return !!m && Object.hasOwn(kind === 'banner' ? BANNER_PRESETS : AVATAR_PRESETS, m[1]);
 }
 
-const CLI_VERSION = '0.4.1';
+const CLI_VERSION = '0.4.2';
 const DEFAULT_SERVER = "https://d2s7kx548t27n3.cloudfront.net";
 const env = (name) => process.env[`PHEW_${name}`] || process.env[`UNWIND_${name}`];
 const CONFIG_DIR = env('CONFIG_DIR') || path.join(os.homedir(), '.phew');
@@ -600,7 +600,8 @@ const commands = {
     const playUrl = `${server}/#/play/${game.slug}`;
     out(
       `${c.green('✓')} Published ${c.bold(game.name)} ${c.dim(`${game.slug}@${game.version}`)}\n` +
-        `  Play: ${c.cyan(playUrl)}`,
+        `  Play: ${c.cyan(playUrl)}` +
+        (game.hidden ? `\n${c.yellow('⚠')} This game is unlisted, so players can't see it yet. Run ${c.cyan(`phew relist ${game.slug}`)} to put it back` : ''),
       { game, playUrl, warnings: pkg.warnings },
     );
   },
@@ -614,7 +615,7 @@ const commands = {
       games = (await request('GET', `/api/games?${q}`)).games;
     }
     const lines = games.map((g) =>
-      `${g.emoji} ${c.bold(g.name)} ${c.dim(`${g.slug}@${g.version}`)}  ${catName(g.category)}  ▶ ${g.plays}  ♥ ${g.likes}  ${c.dim('@' + g.author)}`);
+      `${g.emoji} ${c.bold(g.name)} ${c.dim(`${g.slug}@${g.version}`)}${g.hidden ? ' ' + c.yellow('[unlisted]') : ''}  ${catName(g.category)}  ▶ ${g.plays}  ♥ ${g.likes}  ${c.dim('@' + g.author)}`);
     out(lines.length ? lines.join('\n') : 'No games yet', { games });
   },
 
@@ -625,10 +626,14 @@ const commands = {
     out(
       `${game.emoji} ${c.bold(game.name)}  ${c.dim(game.slug)}\n${game.description}\n` +
         `Category: ${catName(game.category)}  Version: ${game.version} (history: ${game.versions.join(', ')})\n` +
-        `Author: ${game.author}  ▶ ${game.plays}  ♥ ${game.likes}\nPlay: ${c.cyan(`${server}/#/play/${game.slug}`)}`,
+        `Author: ${game.author}  ▶ ${game.plays}  ♥ ${game.likes}\nPlay: ${c.cyan(`${server}/#/play/${game.slug}`)}` +
+        (game.hidden ? `\n${c.yellow('Unlisted')} since ${game.hiddenAt || '?'}: only you can see it. ${c.cyan(`phew relist ${game.slug}`)} puts it back` : ''),
       { game },
     );
   },
+
+  async unlist() { await setListed(false); },
+  async relist() { await setListed(true); },
 
   async delete() {
     const slug = args._[1];
@@ -659,6 +664,20 @@ const commands = {
     });
   },
 };
+
+async function setListed(listed) {
+  const slug = args._[1];
+  if (!slug) throw new CliError(`Usage: phew ${listed ? 'relist' : 'unlist'} <slug>`);
+  const { game } = await request('POST', `/api/games/${encodeURIComponent(slug)}/${listed ? 'relist' : 'unlist'}`, {}, { auth: true });
+  out(
+    listed
+      ? `${c.green('✓')} ${c.bold(game.name)} is back on Phew ${c.dim(`${game.slug}@${game.version}`)}\n  Play: ${c.cyan(`${server}/#/play/${game.slug}`)}`
+      : `${c.green('✓')} Unlisted ${c.bold(game.name)} ${c.dim(game.slug)}: players can't find or open it now\n` +
+          `  Kept: versions ${game.versions.join(', ')}, player saves, leaderboards, stats and comments\n` +
+          `  Put it back any time: ${c.cyan(`phew relist ${game.slug}`)}`,
+    { game },
+  );
+}
 
 function ago(iso) {
   const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
@@ -858,7 +877,11 @@ Your games
 Browse
   list [--mine] [--category <c>] [--sort hot|new]
   info <slug>
-  delete <slug> --yes          Delete one of your games (cannot be undone)
+  unlist <slug>                Take one of your games off Phew: players can't find or open it any more.
+                               All versions, player saves, leaderboards, stats and comments are kept
+  relist <slug>                Put an unlisted game back, exactly as it was
+  delete <slug> --yes          Delete one of your games with all its saves and scores (cannot be undone;
+                               use unlist to take it down for now)
 
 Global options
   --server <url>               Platform URL (default ${DEFAULT_SERVER}; or PHEW_SERVER)
