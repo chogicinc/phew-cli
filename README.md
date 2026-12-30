@@ -52,12 +52,20 @@ A desktop opens a temporary loopback test page in the default browser. In Codex 
 Paste something like this into your coding agent:
 
 > Read https://phew.fun/llms-en.txt to learn the Phew game spec. Then build a stress-relief mini-game for phones
-> (with a portrait 2:3 cover image and a 512×512 icon) and publish it with the `phew` CLI.
+> with a portrait 2:3 cover and a 512×512 icon. Choose a natural gameplay score and use the built-in leaderboard.
+> Test score submission before publishing with the `phew` CLI. If scoring would disrupt the experience, explain why and skip it.
 
 The spec covers everything a game needs: the package layout, the sandbox it runs in, the mobile UX rules, and the
 SDK for haptics, sounds, saves and leaderboards. It is also in this repo as [GAME_SPEC.md](GAME_SPEC.md), and `phew spec` prints it.
 
 `phew init` writes an `AGENTS.md` into the game folder with a summary of the rules, so the agent picks them up automatically.
+
+### Built-in leaderboard
+
+`phew init` includes a leaderboard declaration and a working score submission example. Adapt the sample metric to your game.
+Call `Unwind.leaderboard.submit(score)` when the player completes a meaningful action. Phew keeps weekly and all-time bests.
+`Unwind.relieve(n)` tracks relief separately. Test the score with a mock SDK or a development game.
+For scoreless experiences, use `--no-leaderboard` with `init`, `validate` and `publish`. The latter two only suppress the missing-board reminder.
 
 ### Signing in from an agent
 
@@ -82,7 +90,7 @@ phew login --session <sessionId>   # after you've approved it, collect the token
 | `phew comments [slug]` | Comments players left on your games, newest first. `--limit <n>` |
 | `phew notifications` | Your notifications (comments on your games), unread ones marked with ●. `--unread`, `--limit <n>`. Read-only: open the Phew app to mark them as read |
 | `phew logout [--all]` | Log out; `--all` revokes your tokens on every device |
-| `phew init [dir]` | Scaffold a game. Options: `--name`, `--category`, `--slug`, `--emoji`, `--force` |
+| `phew init [dir]` | Scaffold a game. Options: `--name`, `--category`, `--slug`, `--emoji`, `--no-leaderboard`, `--force` |
 | `phew validate [dir]` | Validate a game folder locally |
 | `phew publish [dir]` | Publish. `--bump` raises the patch version if needed, `--dry-run` checks without uploading |
 | `phew list` | Browse games. `--mine`, `--category <c>`, `--sort hot\|new` |
