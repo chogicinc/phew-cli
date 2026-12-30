@@ -1015,7 +1015,7 @@ export async function checkPlayable(pkg, options) {
 }
 
 const CLI_VERSION = '0.6.1';
-const DEFAULT_SERVER = "https://d2s7kx548t27n3.cloudfront.net";
+const DEFAULT_SERVER = "https://phew.fun";
 const env = (name) => process.env[`PHEW_${name}`] || process.env[`UNWIND_${name}`];
 const CONFIG_DIR = env('CONFIG_DIR') || path.join(os.homedir(), '.phew');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');

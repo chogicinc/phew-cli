@@ -19,7 +19,7 @@ phew --help
 Or grab the single file without installing anything:
 
 ```bash
-curl -fsSL https://d2s7kx548t27n3.cloudfront.net/cli/phew.mjs -o phew.mjs
+curl -fsSL https://phew.fun/cli/phew.mjs -o phew.mjs
 node phew.mjs --help
 ```
 
@@ -51,7 +51,7 @@ A desktop opens a temporary loopback test page in the default browser. In Codex 
 
 Paste something like this into your coding agent:
 
-> Read https://d2s7kx548t27n3.cloudfront.net/llms-en.txt to learn the Phew game spec. Then build a stress-relief mini-game for phones
+> Read https://phew.fun/llms-en.txt to learn the Phew game spec. Then build a stress-relief mini-game for phones
 > (with a portrait 2:3 cover image and a 512×512 icon) and publish it with the `phew` CLI.
 
 The spec covers everything a game needs: the package layout, the sandbox it runs in, the mobile UX rules, and the
@@ -99,7 +99,7 @@ Add `--json` to any command for machine-readable output. Errors print `{"ok": fa
 | --- | --- |
 | `~/.phew/config.json` | Where `phew login` saves your token (mode 600) |
 | `PHEW_TOKEN` | Use this token instead of the saved one (handy in CI) |
-| `PHEW_SERVER` / `--server` | Platform URL, defaults to https://d2s7kx548t27n3.cloudfront.net |
+| `PHEW_SERVER` / `--server` | Platform URL, defaults to https://phew.fun |
 | `PHEW_CONFIG_DIR` | Store the config somewhere else |
 | `PHEW_NO_OPEN=1` | Skip browser launch for login and use transfer estimates for publishing |
 
