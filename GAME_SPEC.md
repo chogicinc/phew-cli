@@ -7,6 +7,8 @@ This document is the complete spec: an agent that reads it can build a valid gam
 
 ## Quick start
 
+**Default for agents** — Integrate the built-in Phew leaderboard whenever normal play produces a meaningful score, such as the duration of a single spin or completed folds in a session. Leave weekly and all-time rankings in the platform trophy panel. If the user opts out or scoring would disrupt a breathing or sleep experience, use `phew init my-game --no-leaderboard` and explain why.
+
 ```bash
 phew login                                                     # sign in with Google, once; the token is stored in ~/.phew/config.json
 phew init my-game --name "My Game" --category pop             # create a template
@@ -78,7 +80,7 @@ my-game/
 | entry | no | Entry html, defaults to `index.html` |
 | orientation | no | `portrait` (default) / `landscape` / `any` |
 | tags | no | Up to 5, each ≤10 characters |
-| leaderboard | no | Leaderboard settings. Higher scores rank first by default; for timed games (faster is better) use `{ "ascending": true }` |
+| leaderboard | no | Recommended. The CLI starter declares the board and submits scores. Higher scores rank first by default. For timed games (faster is better) use `{ "ascending": true }` |
 
 ### Cover (required)
 
@@ -221,6 +223,13 @@ Where it's stored:
 - In the app, a trophy button under the game opens the leaderboard (This Week / All Time). It appears once the game has received a score, or when `unwind.json` declares `leaderboard`
 - When you open the html locally to debug (no platform), saves are kept in memory and the leaderboard only has you
 
+### Verify scoring before publishing
+
+1. Declare `"leaderboard": { "ascending": false }` in `unwind.json`. Use `true` only when lower wins. Replace the stamp counter with a meaningful result. Preserve the units and sort order of existing games.
+2. Call `Unwind.leaderboard.submit(score)` on a completed action. Batch frequent updates and handle network failures without interrupting play. Loading, idling and resetting must never earn points. `Unwind.relieve(n)` only tracks relief.
+3. Test an action with a mock SDK or development game. Verify the submitted value, sort direction and personal best. Report the metric and test results. Keep test scores off public boards.
+4. `phew validate` and `phew publish --dry-run` look for submission calls in the source. Review the actual execution path if warned. For intentionally scoreless games remove both declaration and submission, then add `--no-leaderboard` to either command. The flag leaves the package and prior scores intact.
+
 ## Minimal template
 
 ```html
@@ -243,10 +252,25 @@ Where it's stored:
     const c = document.getElementById('c'), ctx = c.getContext('2d');
     const fit = () => { const d = devicePixelRatio || 1; c.width = innerWidth * d; c.height = innerHeight * d; ctx.setTransform(d, 0, 0, d, 0, 0); };
     addEventListener('resize', fit); fit();
+    let stamps = 0, pending = 0;
+    function submitStamps() {
+      clearTimeout(pending);
+      pending = 0;
+      Unwind.leaderboard.submit(stamps).catch(err => console.warn('Score unavailable', err));
+    }
+    function recordStamp() {
+      stamps++;
+      if (stamps === 1) submitStamps();
+      else if (!pending) pending = setTimeout(submitStamps, 2000);
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && pending) submitStamps();
+    });
     c.addEventListener('pointerdown', (e) => {
       ctx.fillStyle = `hsl(${Math.random() * 360} 80% 70%)`;
       ctx.beginPath(); ctx.arc(e.clientX, e.clientY, 30, 0, Math.PI * 2); ctx.fill();
       Unwind.haptic(8); Unwind.sound.pop(); Unwind.relieve(1);
+      recordStamp();
     });
     Unwind.ready();
   </script>

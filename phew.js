@@ -1014,7 +1014,7 @@ export async function checkPlayable(pkg, options) {
   }
 }
 
-const CLI_VERSION = '0.6.1';
+const CLI_VERSION = '0.7.0';
 const DEFAULT_SERVER = "https://phew.fun";
 const env = (name) => process.env[`PHEW_${name}`] || process.env[`UNWIND_${name}`];
 const CONFIG_DIR = env('CONFIG_DIR') || path.join(os.homedir(), '.phew');
@@ -1030,6 +1030,7 @@ function parseArgs(argv) {
     if (a.startsWith('--')) {
       const [k, v] = a.slice(2).split('=', 2);
       if (v !== undefined) args[k] = v;
+      else if (k === 'no-leaderboard') args[k] = true;
       else if (argv[i + 1] !== undefined && !argv[i + 1].startsWith('--')) args[k] = argv[++i];
       else args[k] = true;
     } else if (a === '-h') args.help = true;
@@ -1107,11 +1108,22 @@ function readPackage(dir) {
   return { root, mf, manifestRaw: manifest, files };
 }
 
+function hasScoreSubmission(file, text) {
+  if (!/\.(html|m?js)$/i.test(file) || !text.includes('leaderboard')) return false;
+  const scripts = /\.html$/i.test(file)
+    ? Array.from(text.replace(/<!--[\s\S]*?-->/g, '').matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi), m => m[1])
+    : [text];
+  return scripts.some(source => {
+    const code = source.replace(/\/\/[^\n\r]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n\r])*"|'(?:\\.|[^'\\\n\r])*'|`(?:\\.|[^`\\])*`/g, ' ');
+    return /\bleaderboard\s*\??\.\s*submit\s*(?:\?\.\s*)?\(/.test(code);
+  });
+}
+
 function lint(manifest, files) {
   const warnings = [];
   if (manifest.description === PLACEHOLDER_DESC) warnings.push(`the description in ${MANIFEST_FILE} is still the template placeholder; describe the real gameplay`);
   const html = files[manifest.entry]?.toString('utf8') || '';
-  if (!html.includes('/sdk.js') && !/window\.Unwind\s*=/.test(html)) warnings.push(`${manifest.entry} does not include <script src="/sdk.js">, so haptics, sounds, saves and relief stats won't work`);
+  if (!html.includes('/sdk.js') && !/window\.Unwind\s*=/.test(html)) warnings.push(`${manifest.entry} does not include <script src="/sdk.js">, so haptics, sounds, saves, leaderboards and relief stats won't work`);
   if (!/name=["']viewport["']/.test(html)) warnings.push(`${manifest.entry} has no viewport meta tag; it will render tiny on phones`);
   const entryBytes = files[manifest.entry]?.length || 0;
   if (entryBytes > 2 * 1024 * 1024) {
@@ -1122,15 +1134,22 @@ function lint(manifest, files) {
   }
   const oggs = Object.keys(files).filter((p) => /\.ogg$/i.test(p));
   if (oggs.length) warnings.push(`${oggs.slice(0, 3).join(', ')}${oggs.length > 3 ? ' and others' : ''} are Ogg: iPhones can't decode Ogg Vorbis (silent). Convert to m4a or mp3`);
+  let submitsScore = false;
   for (const [p, buf] of Object.entries(files)) {
-    if (!/\.(html|js|mjs|css)$/.test(p)) continue;
+    if (!/\.(html|js|mjs|css)$/i.test(p)) continue;
     const text = buf.toString('utf8');
+    submitsScore ||= hasScoreSubmission(p, text);
     const abs = [...text.matchAll(/(?:src|href)=["'](\/[^"'/][^"']*)["']/g)].map((m) => m[1]).filter((u) => u !== '/sdk.js');
     if (abs.length) warnings.push(`${p} uses absolute paths ${abs.slice(0, 3).join(', ')}; use relative paths (./xxx)`);
     if (/\b(localStorage|sessionStorage|indexedDB)\b/.test(text) && !/try\s*{[^}]*(localStorage|sessionStorage|indexedDB)/s.test(text)) {
       warnings.push(`${p} uses localStorage/sessionStorage/indexedDB, which throw in the sandbox. Save with Unwind.storage.get() / set() instead (stored on the platform, follows the player across devices)`);
     }
     if (/https?:\/\/(cdn|unpkg|fonts\.googleapis)/.test(text)) warnings.push(`${p} loads from an external CDN and may fail on poor connections; bundle dependencies into the game folder`);
+  }
+  if (manifest.leaderboard && !submitsScore) {
+    warnings.push('Leaderboard declared but no Unwind.leaderboard.submit(score) call found. The trophy may show an empty board. Verify a real gameplay result is submitted or remove the declaration.');
+  } else if (!manifest.leaderboard && !submitsScore && !args['no-leaderboard']) {
+    warnings.push('No leaderboard detected. For games with a natural score, declare "leaderboard": { "ascending": false } in unwind.json and call Unwind.leaderboard.submit(score) on a real result. Unwind.relieve() only tracks relief. Use --no-leaderboard for intentionally scoreless games.');
   }
   return warnings;
 }
@@ -1370,22 +1389,26 @@ const commands = {
       throw new CliError(`${dir} already has ${MANIFEST_FILE}; add --force to overwrite`);
     }
     fs.mkdirSync(dir, { recursive: true });
+    const ranked = !args['no-leaderboard'];
+    const target = (args._[1] || '.') + (ranked ? '' : ' --no-leaderboard');
     const manifest = {
       slug, name,
       description: typeof args.description === 'string' ? args.description : PLACEHOLDER_DESC,
       category, version: '1.0.0',
       emoji: typeof args.emoji === 'string' ? args.emoji : CATEGORIES[category].emoji,
       cover: 'cover.png', icon: 'icon.png', orientation: 'portrait', tags: [],
+      ...(ranked && { leaderboard: { ascending: false } }),
     };
     fs.writeFileSync(path.join(dir, MANIFEST_FILE), JSON.stringify(manifest, null, 2) + '\n');
-    fs.writeFileSync(path.join(dir, 'index.html'), TEMPLATE_HTML.replace('{{NAME}}', name));
-    fs.writeFileSync(path.join(dir, 'AGENTS.md'), agentsMd());
+    fs.writeFileSync(path.join(dir, 'index.html'), templateHtml(ranked).replace('{{NAME}}', () => name));
+    fs.writeFileSync(path.join(dir, 'AGENTS.md'), agentsMd(ranked));
     out(
       `${c.green('✓')} Created a game template in ${dir}\n` +
         `  ${MANIFEST_FILE}  manifest (remember to edit the description)\n  index.html   entry point\n  AGENTS.md    instructions for your coding agent\n` +
         `  ${c.yellow('cover.png')}    you still need to add a cover: portrait 2:3, 800×1200 PNG/JPG recommended\n` +
         `  ${c.yellow('icon.png')}     you still need to add an icon: 512×512 PNG, ≤1MB\n\n` +
-        `Next: edit index.html → ${c.cyan(`phew validate ${args._[1] || '.'}`)} → ${c.cyan(`phew publish ${args._[1] || '.'}`)}`,
+        (ranked ? 'Leaderboard included. Adapt the score to the game and test a real submission.\n' : 'Created without a leaderboard.\n') +
+        `Next: edit index.html → ${c.cyan(`phew validate ${target}`)} → ${c.cyan(`phew publish ${target}`)}`,
       { dir, manifest, files: [MANIFEST_FILE, 'index.html', 'AGENTS.md'] },
     );
   },
@@ -1485,7 +1508,13 @@ const commands = {
     const file = args.lang === 'zh' ? '/llms.txt' : '/llms-en.txt';
     const res = await fetch(server + file).catch(() => null);
     if (!res || !res.ok || !/text\/plain/.test(res.headers.get('content-type') || '')) throw new CliError(`Could not fetch the spec from ${server}${file}`);
-    const text = await res.text();
+    let text = await res.text();
+    if (text.includes('Unwind.leaderboard') && !text.includes('--no-leaderboard')) {
+      const tip = args.lang === 'zh'
+        ? 'CLI 建议优先用自然玩法的成绩接入内置排行榜，验证 Unwind.leaderboard.submit(score) 后再发布。无自然计分方式时可用 phew init <dir> --no-leaderboard。'
+        : 'CLI tip — Prefer the built-in leaderboard when the game has a natural score. Test Unwind.leaderboard.submit(score) before publishing. Use phew init <dir> --no-leaderboard for scoreless games.';
+      text = tip + '\n\n' + text;
+    }
     if (JSON_MODE) out(null, { spec: text });
     else console.log(text);
   },
@@ -1698,7 +1727,8 @@ Account
 
 Develop
   init [dir] [--name <name>] [--category ${Object.keys(CATEGORIES).join('|')}] [--slug] [--emoji] [--force]
-                               Create a game template (including AGENTS.md for coding agents)
+                               Create a game with a built-in leaderboard example and AGENTS.md
+  --no-leaderboard             Skip scoring in init or the missing-board reminder in validate and publish
   validate [dir]               Preview lossless compression and check first-screen size locally
   publish [dir] [--bump] [--dry-run]
                                Optimize and test local startup before upload. --bump handles taken versions
@@ -1730,20 +1760,29 @@ Global options
 
 Now: server=${server}  ${token ? 'logged in' + (config.name ? ' as ' + config.name : '') : 'not logged in'}`;
 
-function agentsMd() {
+function agentsMd(ranked) {
   return `# Notes for coding agents
 
 This is a mobile web stress-relief mini-game to be published on Phew (${server}).
 
 **Read the full spec before you start:** \`phew spec\` or ${server}/llms-en.txt
 
+## Phew leaderboard
+
+${ranked ? `Include the built-in leaderboard by default. Pick one result that fits normal play, such as completed folds per session or the longest spin in milliseconds. Replace the sample stamp counter when you change the mechanic.
+
+- Keep \`"leaderboard": { "ascending": false }\` in \`unwind.json\` for higher scores. Set true only when lower wins.
+- Call \`Unwind.leaderboard.submit(score)\` on a real result. Coalesce frequent actions and handle network failures without interrupting play. \`Unwind.relieve(n)\` only records relief.
+- Phew provides the trophy, weekly and all-time boards. Keep the canvas calm. Avoid extra timers, rank popups and duplicate leaderboards.
+- Test with a mock SDK or a development game. Verify the result, sort direction and no score on load or reset. Report what you measured and when you submitted it.
+- If the user opts out or scoring would undermine the game, remove the declaration and submission together. Explain why and use \`--no-leaderboard\` during validation and publishing.` : 'This project was created with \`--no-leaderboard\`. Keep it scoreless unless requested otherwise. Use \`--no-leaderboard\` during validation and publishing.'}
+
 ## Key rules (summary)
 
 - Static front end only: \`index.html\` is the entry; reference assets by **relative path**, no external CDNs
 - Runs in a sandboxed iframe: **no localStorage / cookies**, no popups, no navigation
 - The platform SDK lives on the global \`Unwind\` and the manifest file is \`${MANIFEST_FILE}\` (Phew's SDK names)
-- Saves go through the SDK: \`await Unwind.storage.get()\` / \`Unwind.storage.set(obj)\` (stored on the platform per player × game, ≤64KB, cheap to call often);
-  leaderboards: \`Unwind.leaderboard.submit(score)\` / \`top(10)\` (for timed games add \`"leaderboard": { "ascending": true }\` to ${MANIFEST_FILE})
+- Use \`await Unwind.storage.get()\` and \`Unwind.storage.set(obj)\` for per-player saves up to 64KB.
 - 3D: three.js and other WebGL engines work; put the engine and .glb / .gltf / .ktx2 / .hdr assets in the game folder and load them by relative path
 - Built for phones: touch input (pointer events), full screen, buttons ≥44px, keep the top 56px clear for the platform's back bar
 - Keep startup under 500 KiB. Draw the first playable frame, call Unwind.ready(), then load later levels on demand. Aim for a playable frame in 1 s. Run phew publish . --dry-run. If a local benchmark URL is printed, open it with the connected browser.
@@ -1760,15 +1799,16 @@ This is a mobile web stress-relief mini-game to be published on Phew (${server})
 
 \`\`\`bash
 phew whoami              # not logged in? phew login --no-wait, give the URL and code to the user, then phew login --session <id>
-phew validate .          # validate first and fix every error and warning
-phew publish . --bump    # publish; --bump handles the version number
+phew validate .${ranked ? '' : ' --no-leaderboard'}          # fix errors and review warnings
+phew publish . --bump${ranked ? '' : ' --no-leaderboard'}    # publish when authorized
 \`\`\`
 
 Every command supports \`--json\`.
 `;
 }
 
-const TEMPLATE_HTML = `<!doctype html>
+function templateHtml(ranked) {
+  return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -1793,13 +1833,30 @@ const TEMPLATE_HTML = `<!doctype html>
     };
     addEventListener('resize', fit); fit();
 
+${ranked ? `
+    // Count completed stamps in this session. Replace this metric with your own.
+    let stamps = 0, pending = 0;
+    function submitStamps() {
+      clearTimeout(pending);
+      pending = 0;
+      Unwind.leaderboard.submit(stamps).catch(err => console.warn('Score unavailable', err));
+    }
+    function recordStamp() {
+      stamps++;
+      if (stamps === 1) submitStamps();
+      else if (!pending) pending = setTimeout(submitStamps, 2000);
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && pending) submitStamps();
+    });
+` : ''}
     // TODO: replace this with your stress-relief mechanic
     c.addEventListener('pointerdown', (e) => {
       ctx.fillStyle = \`hsl(\${Math.random() * 360} 80% 70%)\`;
       ctx.beginPath(); ctx.arc(e.clientX, e.clientY, 30, 0, Math.PI * 2); ctx.fill();
       Unwind.haptic(8);
       Unwind.sound.pop();
-      Unwind.relieve(1);
+      Unwind.relieve(1);${ranked ? '\n      recordStamp();' : ''}
     });
 
     Unwind.ready();
@@ -1807,6 +1864,7 @@ const TEMPLATE_HTML = `<!doctype html>
 </body>
 </html>
 `;
+}
 
 async function main() {
   if (args.version) return console.log(CLI_VERSION);
